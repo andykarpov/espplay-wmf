@@ -132,7 +132,10 @@ play_file:
     ld (urlfile),a
     ld (urlprobe),a
     ld (seek_wait),a
-    ld (as_done),a
+    ld (ur_state),a
+    ld (ur_seeked),a
+    ld (ur_br),a
+    ld (ur_br+1),a
     ld hl,wnd_tpl
     ld de,wnd
     ld bc,WND_SIZE
@@ -597,7 +600,13 @@ esp_seek_to:
     call rd_seek
     xor a
     ld (eof),a
+    jr .shown
 .url:
+    xor a
+    ld (ur_state),a             ; the rate from a new point
+    inc a
+    ld (ur_seeked),a
+.shown:
     call ui_status
     jp ui_prog
 
@@ -775,7 +784,11 @@ no_urlfile  ds 1                ; the ESP has no AUDIO_URL_FILE: radio only
 seek_wait   ds 1                ; frames until the gathered seek of a URL goes out
 seek_t      ds 2                ; its time
 seek_dst    ds 2
-as_done     ds 1                ; the start of the audio of a URL MP3 found
+ur_state    ds 1                ; url_rate: 1 = its point (ur_p0, ur_t0) taken
+ur_seeked   ds 1                ; a seek came: no tag size any more
+ur_p0       ds 4
+ur_t0       ds 2
+ur_br       ds 2                ; bytes per second measured, 0 not yet
 meta_seen   ds 1
 meta_len    ds 1
 wf_in       ds 1

@@ -441,7 +441,7 @@ hexnib:
     ret
 
 ;; A file from a URL, once a frame: a gathered seek goes out after SEEK_WAIT
-;; frames without a key; the start of the audio of an MP3; the end of the track
+;; frames without a key; the byte rate (url_rate); the end of the track
 url_tick:
     ld a,(seek_wait)
     or a
@@ -452,7 +452,9 @@ url_tick:
     ld hl,(seek_t)
     call esp_seek_to
 .nowait:
-    call url_audio_start
+    ld a,(fcnt)
+    cp 3
+    call z,url_rate
     ld a,(esp_st + ST_STATE)
     cp A_ST_ENDED
     ret nz
@@ -460,81 +462,125 @@ url_tick:
     ld (exit_req),a
     ret
 
-;; MP3 from a URL: the tags before the audio are not read here (no file), so
-;; their size is found once from the ESP, after 3 s of sound and before a seek:
-;; POS (the byte the decoder takes next) minus the bytes played. Under 32 KB it
-;; is the read-ahead of the decoder: no tag. Then alen = LENGTH - audio_start:
-;; the length and the seek offsets count the frames only (a cover of 300 KB
-;; made the length 7 s too long at 320 kbit/s).
-url_audio_start:
-    ld a,(as_done)
+;; A file from a URL, every 10 frames: the byte rate measured from POS of the
+;; ESP, from a point 3 s into the sound (3 s after a seek) on. The average
+;; bitrate of the ESP counts the tags before the audio too (509 kbit/s for an
+;; MP3 of 320 with a cover of 300 KB on the board). MP3 before any seek: the
+;; size of those tags = POS at that point minus the bytes played to it (no file
+;; to read them here); under 32 KB it is the read-ahead of the decoder. Then
+;; alen = LENGTH - audio_start: the length and the seek count the frames only.
+url_rate:
+    ld a,(esp_st + ST_STATE)
+    cp A_ST_PLAY
+    ret nz
+    ld a,(seek_wait)
     or a
     ret nz
-    ld a,(esp_st + ST_FMT)
-    or a
-    ret z                       ; the decoder not open yet
-    cp A_FMT_MP3
-    jp nz,.done
-    ld hl,(esp_base)
-    ld a,h : or l
-    jp nz,.done                 ; a seek came first
+    ; ticks of 1/50 s played since the start or the seek
     ld hl,(esp_st + ST_RATE + 2)
     ld a,h : or l
-    jp nz,.done
+    ret nz
     ld hl,(esp_st + ST_RATE) : ld (dvd),hl
     ld hl,0 : ld (dvd+2),hl
     ld bc,50
     call div32_16
-    ld bc,(dvd)                 ; samples per 1/50 s
+    ld bc,(dvd)
     ld a,b : or c
     ret z
     ld hl,(esp_st + ST_PLAYED) : ld (dvd),hl
     ld hl,(esp_st + ST_PLAYED + 2) : ld (dvd+2),hl
-    call div32_16               ; ticks of 1/50 s played
+    call div32_16
     ld hl,(dvd+2)
     ld a,h : or l
-    jp nz,.done
+    ret nz
     ld hl,(dvd)
+    ld a,(ur_state)
+    or a
+    jr nz,.rate
     ld de,150
     or a
     sbc hl,de
     add hl,de
-    ret c                       ; under 3 s: later
-    ld (step),hl
-    call esp_byterate
-    ret z                       ; no bitrate yet: later
+    ret c
+    ld (ur_t0),hl
+    ld hl,(esp_st + ST_POS) : ld (ur_p0),hl
+    ld hl,(esp_st + ST_POS + 2) : ld (ur_p0+2),hl
+    ld a,1
+    ld (ur_state),a
+    ret
+.rate:
+    ld de,(ur_t0)
+    or a
+    sbc hl,de
+    ret c
+    ld de,150
+    or a
+    sbc hl,de
+    add hl,de
+    ret c                       ; 3 s at least
+    ld (step),hl                ; dt
+    ld hl,(esp_st + ST_POS) : ld bc,(ur_p0) : or a : sbc hl,bc : ld (dvd),hl
+    ld hl,(esp_st + ST_POS + 2) : ld bc,(ur_p0+2) : sbc hl,bc : ld (dvd+2),hl
+    ret c
+    ld bc,(step)
+    call div32_16               ; bytes per tick + the remainder
+    ld (tmpw),hl
+    ld hl,(dvd+2)
+    ld a,h : or l
+    ret nz
+    ld hl,(dvd) : ld (m32),hl
+    ld hl,0 : ld (m32+2),hl
+    ld bc,50
+    call mul32_16
+    ld a,d : or e
+    ret nz                      ; over 65535 bytes per second
+    ld (ppos),hl
+    ld hl,(tmpw) : ld (m32),hl
+    ld hl,0 : ld (m32+2),hl
+    ld bc,50
+    call mul32_16
+    call st_dvd
+    ld bc,(step)
+    call div32_16
+    ld hl,(ppos)
+    ld bc,(dvd)
+    add hl,bc
+    ret c
+    ld a,h : or l
+    ret z
+    ld (ur_br),hl
+    ; MP3, no seek yet: the tags before the audio
+    ld a,(ur_seeked)
+    or a
+    ret nz
+    ld a,(esp_st + ST_FMT)
+    cp A_FMT_MP3
+    ret nz
     ld (m32),hl
     ld hl,0 : ld (m32+2),hl
-    ld bc,(step)
-    call mul32_16               ; DEHL = ticks * bytes per second
+    ld bc,(ur_t0)
+    call mul32_16
     call st_dvd
     ld bc,50
-    call div32_16               ; (dvd) = bytes played
-    ld hl,(esp_st + ST_POS) : ld bc,(dvd) : or a : sbc hl,bc : ld (tmp4),hl
-    ld hl,(esp_st + ST_POS + 2) : ld bc,(dvd+2) : sbc hl,bc : ld (tmp4+2),hl
-    jp c,.done                  ; played past POS: no tag
+    call div32_16               ; bytes played to the point
+    ld hl,(ur_p0) : ld bc,(dvd) : or a : sbc hl,bc : ld (tmp4),hl
+    ld hl,(ur_p0+2) : ld bc,(dvd+2) : sbc hl,bc : ld (tmp4+2),hl
+    jr c,.none
     ld a,h : or l
     jr nz,.tag
     ld a,(tmp4+1)
     cp #80
-    jp c,.done                  ; under 32 KB
+    jr nc,.tag
+.none:
+    ld hl,0
+    ld (tmp4),hl
+    ld (tmp4+2),hl
 .tag:
     ld hl,(esp_st + ST_LENGTH) : ld bc,(tmp4) : or a : sbc hl,bc : ld (alen),hl
     ld hl,(esp_st + ST_LENGTH + 2) : ld bc,(tmp4+2) : sbc hl,bc : ld (alen+2),hl
-    jr c,.whole
+    ret c                       ; (alen stays: past the end)
     ld hl,(tmp4) : ld (audio_start),hl
     ld hl,(tmp4+2) : ld (audio_start+2),hl
-    call esp_total
-    jp c,.done
-    ld (total_sec),hl
-    call ui_total
-    jp .done
-.whole:
-    ld hl,(esp_st + ST_LENGTH) : ld (alen),hl
-    ld hl,(esp_st + ST_LENGTH + 2) : ld (alen+2),hl
-.done:
-    ld a,1
-    ld (as_done),a
     ret
 
 ;; Radio: a new station name / title (META_SEQ changed): into fname / f_title
@@ -906,8 +952,17 @@ esp_total_br:
     or a
     ret
 
-;; OUT: HL = bitrate / 8 (bytes per second, at most 65535), Z if not known
+;; OUT: HL = bitrate / 8 (bytes per second, at most 65535), Z if not known; a
+;; file from a URL: only the rate measured from POS (url_rate, 6 s after the
+;; start), not the one of the ESP (it counts the tags too)
 esp_byterate:
+    ld a,(urlfile)
+    or a
+    jr z,.esp
+    ld hl,(ur_br)
+    ld a,h : or l
+    ret
+.esp:
     ld hl,(esp_st + ST_BITRATE + 1)     ; bitrate / 256 (< 2^24 / 256)
     ld a,(esp_st + ST_BITRATE)
     srl h : rr l : rra

@@ -11,8 +11,11 @@ karabas-go `firmware/esp32-s3` of 2026-11-30, third build, or newer). The tslabs
   a new HTTP request, the sound comes back in a few seconds), the next entry at its end, and the ESP
   goes on from the byte where a dropped connection stopped. A server that does not take HTTP ranges
   (answers 200): the file plays, without seek.
-- **File** shows the name of the path (`%XX` and UTF-8 decoded). MP3: the size of the tags before
-  the audio (a cover) is found from the ESP after 3 s, so the length and the seek count the frames.
+- **File** shows the name of the path (`%XX` and UTF-8 decoded). The length and the bitrate are
+  measured by the player from how fast the ESP takes the file (from 3 s into the sound, shown after
+  about 6 s): the average of the ESP counts the tags before the audio too (509 kbit/s for an MP3 of
+  320 with a cover of 300 KB). MP3: the size of those tags is found the same way, so the length and
+  the seek count the frames.
 - The player tries `AUDIO_URL_FILE` first. A URL without a length is a stream: it goes on as radio
   (`AUDIO_URL`, the station and its titles), as does every URL on a firmware without the command.
 - The variables moved to #AC00 and the read buffer to #B800: the code had no room left.

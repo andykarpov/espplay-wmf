@@ -61,7 +61,7 @@ class EspSim(Sim):
         self.url_files = url_files or {}
         self.fetch_rate = fetch_rate        # bytes per frame from the network
         self.ufile = False
-        self.u_len = self.u_tag = self.u_pos = self.u_dec = 0
+        self.u_len = self.u_tag = self.u_pos = self.u_dec = self.u_off0 = 0
         self.u_ranges = False
         self.url_offsets = []               # DATA_OFFSET at every AUDIO_URL_FILE
         self.flushes = []                   # offsets of the FLUSHes of a URL file
@@ -191,7 +191,7 @@ class EspSim(Sim):
         struct.pack_into("<IIIII", r, 0x14, IN_SIZE - self.ring, self.rate if self.opened else 0,
                          self.played & 0xFFFFFFFF, self.total if self.opened else 0, self.ring)
         struct.pack_into("<HBBIB", r, 0x28, 0, self.regs[0x2A] if self.a_state == A_ERROR else 0,
-                         self.bits_ if self.opened else 0, self.bitrate if self.opened else 0,
+                         self.bits_ if self.opened else 0, self.url_bitrate() if self.opened else 0,
                          self.meta_seq & 0xFF)
         known = self.ufile and self.radio_t >= self.connect_frames
         struct.pack_into("<II", r, 0x31, self.u_len if known else 0, self.u_dec if self.ufile else 0)
@@ -264,7 +264,7 @@ class EspSim(Sim):
             self.radio = self.ufile = True
             self.radio_t = 0
             self.u_len, self.u_ranges, self.u_tag = self.url_files.get(self.url, (0, False, 0))
-            self.u_pos = self.u_dec = off
+            self.u_pos = self.u_dec = self.u_off0 = off
             self.meta = [b"", b""]
             self.meta_seq += 1
             self.cur = [None, bytearray()]
@@ -331,7 +331,7 @@ class EspSim(Sim):
                 self.status(ERR_INV_STATE)
                 return
             self.flushes.append(off)
-            self.u_pos = self.u_dec = off
+            self.u_pos = self.u_dec = self.u_off0 = off
             self.ring = self.consumed = self.played = 0
             self.a_state = A_WAIT
             self.a_end = False
@@ -438,6 +438,15 @@ class EspSim(Sim):
                 self.played = self.consumed * self.rate // self.byte_rate
                 if self.ring == 0 and self.a_end:
                     self.a_state = A_ENDED
+
+    def url_bitrate(self):
+        """The average of the ESP (audio_core.c): every byte the decoder took since
+        the start / FLUSH, the tag too, per second of sound, after the first second."""
+        if not self.ufile or not self.bitrate:
+            return self.bitrate
+        if self.played < self.rate:
+            return 0
+        return (self.u_dec - self.u_off0) * 8 * self.rate // self.played
 
     def url_frame(self):
         """AUDIO_URL_FILE: connect_frames to the headers, then the network fills

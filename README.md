@@ -33,7 +33,9 @@ the OPL of ZiFi32.
 
 - **ZiFi32 firmware with the audio stream player** (commands `ESP_CMD_AUDIO_*` 0x90..0x97):
   [tslabs/zx-evo#97](https://github.com/tslabs/zx-evo/pull/97); AAC, M4A and radio need
-  [#98](https://github.com/tslabs/zx-evo/pull/98) (0x98, 0x99) on top of it. Until they are merged, take the build
+  [#98](https://github.com/tslabs/zx-evo/pull/98) (0x98, 0x99) on top of it; files from a URL with seek need
+  `AUDIO_URL_FILE` (0x9A) of the Korochinskiy firmware
+  ([PR #8](https://git.alexkorochinskiy.ru/alex/ZIFI32--ESP32-/pulls/8)). Until they are merged, take the build
   from [andykarpov/zx-evo `karabas/esp32-release`](https://github.com/andykarpov/zx-evo/tree/karabas/esp32-release).
   For the Karabas Mini G it is in [karabas-go `firmware/esp32-s3`](https://github.com/andykarpov/karabas-go/tree/master/firmware/esp32-s3).
   The protocol is described in `pentevo/esp32/doc/esp32-audio.md` there.
@@ -77,8 +79,18 @@ it returns to WC.
 A `.m3u` / `.m3u8` (one entry a line, `#EXTINF` titles) or `.pls` (`FileN=`, `TitleN=`) plays its
 entries in turn; Space / P go to the next / previous entry, and the row **List: n / m** shows where
 it is. An entry is a file path relative to the folder of the list (`/` or `\`, `..` works) or a URL
-(radio). The text may be UTF-8 or CP1251, found by itself. After the last entry the plugin goes on
+(a file on a web server, or radio). The text may be UTF-8 or CP1251, found by itself. After the last entry the plugin goes on
 with the next file of the panel. An entry that is not there: a window says so, then the next one.
+
+## Files from a URL
+
+An `http://` or `https://` entry that is a file (`http://host/music/song.mp3`) is read by the ESP32 with
+HTTP ranges (`AUDIO_URL_FILE`): it has a length, Left / Right seek (the keys are gathered, the seek
+goes out 0.3 s after the last one and the sound comes back in a few seconds: every seek is a new
+request), and at its end the next entry plays. **File** shows the name of the path. A server that
+does not take ranges: the file plays without seek. Which entries are files is found out by the
+player: the server gives a length; a URL without one is a stream and plays as radio. A firmware
+without `AUDIO_URL_FILE` plays every URL as radio.
 
 ## Radio
 

@@ -3,7 +3,9 @@
 The register protocol of ZiFi32 (ports #77 chip select, #57 data; SPI
 commands WR_REGS / RD_REGS / WR_DATA / W_END) and a model of the player of
 pentevo/esp32/src/main/audio_stream.cpp (tslabs/zx-evo): a 512 KB input ring that the decoder drains
-at the byte rate of the stream, the state block of AUDIO_GET_STATE.
+at the byte rate of the stream, the state block of AUDIO_GET_STATE. With urlfile_cmd: AUDIO_URL_FILE
+(0x9A, the Korochinskiy firmware PR #8): a file of url_files read with HTTP ranges (seek by FLUSH,
+ENDED at its end), a URL not in url_files a stream without a length.
 """
 import struct
 
@@ -25,7 +27,8 @@ class EspSim(Sim):
                  rate=44100, channels=2, bits=0, total=0, byte_rate=None,
                  seekable=True, busy_polls=2, fmt_found=None, fail=0, late_push=(), late_polls=70000,
                  lost_wend=(), rearm=False, bitrate=0,
-                 radio_meta=None, radio_fail=0, connect_frames=10, net=2, wifi=None, **kw):
+                 radio_meta=None, radio_fail=0, connect_frames=10, net=2, wifi=None,
+                 urlfile_cmd=False, url_files=None, fetch_rate=None, **kw):
         self.esp = esp                  # an ESP answers on the SPI at all
         self.audio = audio              # its firmware has the audio player
         self.rate = rate
@@ -53,6 +56,16 @@ class EspSim(Sim):
         self.bitrate = bitrate          # ESP_REG_AUDIO_BITRATE (AAC)
         # radio: {frame after AUDIO_URL: (station, title)} (UTF-8), the error of a dead URL
         self.radio_meta = radio_meta or {}
+        # AUDIO_URL_FILE: {url: (length, ranges, tag bytes before the audio)}
+        self.urlfile_cmd = urlfile_cmd
+        self.url_files = url_files or {}
+        self.fetch_rate = fetch_rate        # bytes per frame from the network
+        self.ufile = False
+        self.u_len = self.u_tag = self.u_pos = self.u_dec = self.u_off0 = 0
+        self.u_ranges = False
+        self.url_offsets = []               # DATA_OFFSET at every AUDIO_URL_FILE
+        self.flushes = []                   # offsets of the FLUSHes of a URL file
+        self.end_in_url = False             # AUDIO_END sent to a URL file (it would cut it)
         self.radio_fail = radio_fail
         self.connect_frames = connect_frames
         self.radio = False
@@ -167,9 +180,10 @@ class EspSim(Sim):
 
     def put_state(self):
         r = self.regs
-        flags = (1 if self.seekable and self.opened and not self.radio else 0) | (2 if self.paused else 0) | \
+        uf_seek = self.ufile and self.u_ranges and self.opened and self.u_len
+        flags = (1 if (self.seekable and self.opened and not self.radio) or uf_seek else 0) | (2 if self.paused else 0) | \
             (4 if self.a_end else 0) | (8 if self.radio else 0) | \
-            (0x10 if self.radio and self.a_state == A_WAIT else 0)
+            (0x10 if self.radio and self.a_state == A_WAIT else 0) | (0x20 if self.ufile else 0)
         r[0x10] = self.a_state
         r[0x11] = (self.fmt_found or self.a_fmt) if self.opened else 0
         r[0x12] = self.channels if self.opened else 0
@@ -177,8 +191,10 @@ class EspSim(Sim):
         struct.pack_into("<IIIII", r, 0x14, IN_SIZE - self.ring, self.rate if self.opened else 0,
                          self.played & 0xFFFFFFFF, self.total if self.opened else 0, self.ring)
         struct.pack_into("<HBBIB", r, 0x28, 0, self.regs[0x2A] if self.a_state == A_ERROR else 0,
-                         self.bits_ if self.opened else 0, self.bitrate if self.opened else 0,
+                         self.bits_ if self.opened else 0, self.url_bitrate() if self.opened else 0,
                          self.meta_seq & 0xFF)
+        known = self.ufile and self.radio_t >= self.connect_frames
+        struct.pack_into("<II", r, 0x31, self.u_len if known else 0, self.u_dec if self.ufile else 0)
 
     def command(self, c):
         self.cmds.append(c)
@@ -190,6 +206,7 @@ class EspSim(Sim):
             return
         if c in (0x90, 0x96, 0x98):                      # START / STOP / URL end a radio
             self.radio = False
+            self.ufile = False
             self.meta = [b"", b""]
             self.meta_seq += 1
         if c in (0x13, 0x14):                            # SET_AP_NAME / PWD
@@ -226,6 +243,30 @@ class EspSim(Sim):
             self.opened = False
             self.radio = True
             self.radio_t = 0
+            self.cur = [None, bytearray()]
+            self.esp_streams.append(self.cur)
+            self.put_state()
+            self.status(ST_READY)
+            return
+        if c == 0x9A:                                    # AUDIO_URL_FILE
+            if not self.urlfile_cmd:
+                self.status(ERR_INV_COMMAND)
+                return
+            assert self.url, "AUDIO_URL_FILE without a URL"
+            off = struct.unpack_from("<I", self.regs, 7)[0]
+            self.url_offsets.append(off)
+            self.urls.append(self.url)
+            self.start_fmts.append(self.regs[2])
+            self.a_state = A_WAIT
+            self.ring = self.consumed = self.played = 0
+            self.a_end = self.paused = False
+            self.opened = False
+            self.radio = self.ufile = True
+            self.radio_t = 0
+            self.u_len, self.u_ranges, self.u_tag = self.url_files.get(self.url, (0, False, 0))
+            self.u_pos = self.u_dec = self.u_off0 = off
+            self.meta = [b"", b""]
+            self.meta_seq += 1
             self.cur = [None, bytearray()]
             self.esp_streams.append(self.cur)
             self.put_state()
@@ -281,6 +322,20 @@ class EspSim(Sim):
             return
         elif c == 0x92:                                  # END
             self.a_end = True
+            if self.ufile:
+                self.end_in_url = True
+        elif c == 0x93 and self.ufile:                   # FLUSH of a URL file: a new request
+            off = struct.unpack_from("<I", self.regs, 7)[0]
+            if not (self.u_ranges and self.opened and self.u_len) or self.a_state == A_ERROR:
+                self.put_state()
+                self.status(ERR_INV_STATE)
+                return
+            self.flushes.append(off)
+            self.u_pos = self.u_dec = self.u_off0 = off
+            self.ring = self.consumed = self.played = 0
+            self.a_state = A_WAIT
+            self.a_end = False
+            self.radio_t = 0
         elif c == 0x93:                                  # FLUSH
             off = struct.unpack_from("<I", self.regs, 7)[0]
             self.ring = self.consumed = self.played = 0
@@ -343,6 +398,9 @@ class EspSim(Sim):
         f = getattr(self, "on_frame", {}).get(self.frame)
         if f:
             f()
+        if self.ufile and not self.paused:
+            self.url_frame()
+            return
         if self.radio and not self.paused:
             self.radio_t += 1
             if self.a_state == A_WAIT and self.radio_t >= self.connect_frames:
@@ -380,3 +438,45 @@ class EspSim(Sim):
                 self.played = self.consumed * self.rate // self.byte_rate
                 if self.ring == 0 and self.a_end:
                     self.a_state = A_ENDED
+
+    def url_bitrate(self):
+        """The average of the ESP (audio_core.c): every byte the decoder took since
+        the start / FLUSH, the tag too, per second of sound, after the first second."""
+        if not self.ufile or not self.bitrate:
+            return self.bitrate
+        if self.played < self.rate:
+            return 0
+        return (self.u_dec - self.u_off0) * 8 * self.rate // self.played
+
+    def url_frame(self):
+        """AUDIO_URL_FILE: connect_frames to the headers, then the network fills
+        the ring (to the end of the file); the decoder plays after 64 KB, skips
+        the tag first, ENDED when the file is out."""
+        self.radio_t += 1
+        if self.radio_t < self.connect_frames:
+            return
+        net = self.fetch_rate or 4 * self.byte_rate // 50
+        n = min(net, IN_SIZE - self.ring)
+        if self.u_len:
+            n = min(n, self.u_len - self.u_pos)
+        self.ring += n
+        self.u_pos += n
+        if self.u_len and self.u_pos >= self.u_len:
+            self.a_end = True
+        if self.a_state == A_WAIT and (self.ring >= 65536 or (self.a_end and self.ring)):
+            self.a_state = A_PLAY
+            self.opened = True
+        if self.a_state in (A_PLAY, A_DRAIN):
+            if self.u_dec < self.u_tag:
+                d = min(self.ring, self.u_tag - self.u_dec)
+                self.ring -= d
+                self.u_dec += d
+                if self.u_dec < self.u_tag:
+                    return
+            d = min(self.ring, self.byte_rate // 50)
+            self.ring -= d
+            self.u_dec += d
+            self.consumed += d
+            self.played = self.consumed * self.rate // self.byte_rate
+            if self.ring == 0 and self.a_end:
+                self.a_state = A_ENDED

@@ -5,10 +5,11 @@
 ;;
 ;; Build: sjasmplus --inc=src src/main.asm  ->  ESPPLAY.WMF
 
-    DEFINE VERSION "1.1.1"
+    DEFINE VERSION "1.2.0"
 
 CPU_CLOCK       equ 2           ; TURBOPL: 0 = 3.5, 1 = 7, 2 = 14 MHz
 SEEK_SEC        equ 10          ; seconds per <- / ->
+SEEK_WAIT       equ 15          ; a URL: frames without a key before the seek goes out
 VOL_STEP        equ 4           ; 2 dB
 VOL_START       equ 8           ; -4 dB
 ERR_FRAMES      equ 100         ; an error of the ESP stays on the screen 2 s
@@ -75,6 +76,8 @@ entry:
     xor a                       ; WCX_ESC
     ret
 .byext:
+    xor a
+    ld (no_urlfile),a           ; AUDIO_URL_FILE tried again at every start
     ; copy the name before any WC call can move it
     ld hl,(name_ptr)
     ld de,fname
@@ -126,6 +129,13 @@ play_file:
     ld (err_wait),a
     ld (exit_req),a
     ld (fcnt),a
+    ld (urlfile),a
+    ld (urlprobe),a
+    ld (seek_wait),a
+    ld (ur_state),a
+    ld (ur_seeked),a
+    ld (ur_br),a
+    ld (ur_br+1),a
     ld hl,wnd_tpl
     ld de,wnd
     ld bc,WND_SIZE
@@ -150,7 +160,7 @@ play_file:
     ld a,(radio)
     or a
     jr z,.file
-    call esp_radio              ; a URL of the play list: the ESP reads it
+    call esp_url                ; a URL of the play list: the ESP reads it
     jr .go
 .file:
     call esp_start
@@ -258,9 +268,19 @@ main_loop:
 ;; Once per frame: redraw a part of the window, watch the end of the track
 frame_tick:
     call esp_tick
+    ld a,(urlprobe)
+    or a
+    call nz,url_probe
+    ld a,(urlfile)
+    or a
+    jr z,.radio
+    call url_tick               ; a file from a URL: no titles of a station
+    jr .meta
+.radio:
     ld a,(radio)
     or a
     call nz,esp_meta
+.meta:
     ld hl,fcnt
     inc (hl)
     ld a,(hl)
@@ -493,14 +513,14 @@ esp_now:
 seek_fwd:
     call esp_can_seek
     ret c
-    call esp_now
+    call seek_from
     ld bc,SEEK_SEC
     add hl,bc
     ld bc,(total_sec)
     or a
     sbc hl,bc
     add hl,bc
-    jr c,esp_seek_to
+    jr c,seek_go
     ld a,EXIT_NEXT              ; past the end: the next file
     ld (exit_req),a
     ret
@@ -508,15 +528,34 @@ seek_fwd:
 seek_back:
     call esp_can_seek
     ret c
-    call esp_now
+    call seek_from
     ld bc,SEEK_SEC
     or a
     sbc hl,bc
-    jr nc,esp_seek_to
+    jr nc,seek_go
     ld hl,0
+;; HL = seconds: at once in a file of WC; a URL gathers the keys first (every
+;; seek there is a new HTTP request of the ESP, seconds to the sound)
+seek_go:
+    ld a,(urlfile)
+    or a
+    jr z,esp_seek_to
+    ld (seek_t),hl
+    ld a,SEEK_WAIT
+    ld (seek_wait),a
+    jp ui_prog
+
+;; OUT: HL = the time a seek starts from: the one gathered, or the time played
+seek_from:
+    ld a,(seek_wait)
+    or a
+    jr z,esp_now
+    ld hl,(seek_t)
+    ret
+
 ;; HL = seconds
 esp_seek_to:
-    ld (esp_base),hl
+    ld (seek_dst),hl
     ld (step),hl                ; t
     ; q = alen / total, r = alen % total
     ld hl,(alen) : ld (dvd),hl
@@ -550,20 +589,44 @@ esp_seek_to:
     call esp_flush              ; DEHL = the file offset of the next data
     pop de
     pop hl
+    ret c                       ; no answer
+    cp E_ST_READY
+    ret nz                      ; refused: the time stays
+    ld bc,(seek_dst)
+    ld (esp_base),bc
+    ld a,(urlfile)
+    or a
+    jr nz,.url                  ; the ESP reads from the offset itself
     call rd_seek
     xor a
     ld (eof),a
+    jr .shown
+.url:
+    xor a
+    ld (ur_state),a             ; the rate from a new point
+    inc a
+    ld (ur_seeked),a
+.shown:
     call ui_status
     jp ui_prog
 
 ;; OUT: DEHL = bytes played, from audio_start: sent minus what the ESP holds
+;; (a URL: POS of the ESP, the byte its decoder takes next)
 play_pos:
+    ld a,(urlfile)
+    or a
+    jr z,.wc
+    ld hl,(esp_st + ST_POS)
+    ld de,(esp_st + ST_POS + 2)
+    jr .as
+.wc:
     call rd_tell
     ld bc,(esp_st + ST_BUFFERED) : or a : sbc hl,bc
     ex de,hl
     ld bc,(esp_st + ST_BUFFERED + 2) : sbc hl,bc
     ex de,hl
     jr c,.zero
+.as:
     ld bc,(audio_start) : or a : sbc hl,bc
     ex de,hl
     ld bc,(audio_start+2) : sbc hl,bc
@@ -657,7 +720,7 @@ code_end:
 ;; ---------------------------------------------------------------------------
 ;; Variables and buffers: not in the file, set up at run time
 ;; ---------------------------------------------------------------------------
-    ORG #A800
+    ORG #AC00
     ASSERT code_end <= $
 vars:
 entry_sp    ds 2
@@ -689,8 +752,8 @@ tmpb        ds 1
 dvd         ds 4
 m32         ds 4
 utoa_st     ds 1
-; ESP: the state block of AUDIO_GET_STATE (registers #10..#2B)
-esp_st      ds 33
+; ESP: the state block of AUDIO_GET_STATE (registers #10..#38)
+esp_st      ds 41
 ST_STATE    equ 0
 ST_FMT      equ 1
 ST_CHANNELS equ 2
@@ -705,7 +768,9 @@ ST_ERROR    equ 26
 ST_BITS     equ 27
 ST_BITRATE  equ 28
 ST_META     equ 32
-ESP_ST_LEN  equ 33
+ST_LENGTH   equ 33                  ; AUDIO_URL_FILE: the file size (other firmware: other data)
+ST_POS      equ 37
+ESP_ST_LEN  equ 41
 esp_fmt     ds 1
 esp_wtry    ds 1
 stress_n    ds 1
@@ -713,6 +778,17 @@ fault_n     ds 1
 fault_on    ds 1
 esp_xcmd    ds 1
 radio       ds 1                ; the entry is a URL: the ESP reads it
+urlfile     ds 1                ; ... by AUDIO_URL_FILE (a file: seek, its end)
+urlprobe    ds 1                ; ... file or stream not known yet
+no_urlfile  ds 1                ; the ESP has no AUDIO_URL_FILE: radio only
+seek_wait   ds 1                ; frames until the gathered seek of a URL goes out
+seek_t      ds 2                ; its time
+seek_dst    ds 2
+ur_state    ds 1                ; url_rate: 1 = its point (ur_p0, ur_t0) taken
+ur_seeked   ds 1                ; a seek came: no tag size any more
+ur_p0       ds 4
+ur_t0       ds 2
+ur_br       ds 2                ; bytes per second measured, 0 not yet
 meta_seen   ds 1
 meta_len    ds 1
 wf_in       ds 1
@@ -798,5 +874,5 @@ lbuf        ds 256              ; a line of the list (pl_line: at xx00)
 vars_end:
     ASSERT vars_end <= BUF
 
-BUF         equ #B000
+BUF         equ #B800
     ASSERT BUF + BUFSZ <= #C000

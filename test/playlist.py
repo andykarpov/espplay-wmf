@@ -1,5 +1,6 @@
 """Play lists (.m3u, .m3u8, .pls): the entries opened by name (FENTRY + GFILE of
 the WC model), played one after the other, keys, titles, encodings."""
+import re
 import struct
 import sys
 
@@ -121,6 +122,86 @@ s.run(snap_at=(250, 340))
 t("PLS: the first entry", s.start_fmts[:1] == [2], s.start_fmts)
 t("PLS: its TitleN shown (MP3 without a tag)", "Song B" in row(s.snapshots[250], "Title:"), row(s.snapshots[250], "Title:"))
 t("PLS: Space -> File2", s.start_fmts[:2] == [2, 1] and "List: 2 / 2" in s.snapshots[340], s.start_fmts)
+
+# -- a file from a URL (AUDIO_URL_FILE 0x9A of a newer firmware): HTTP ranges, seek, its end
+BR = 40000                      # MP3 320 kbit/s
+URL = b"http://host.example/music/song.mp3?sig=1"
+web = b"#EXTINF:40,Web Song\n" + URL + b"\na.wav\n"
+
+
+def wsim(text=web, files=None, **kw):
+    a = dict(byte_rate=BR, rate=44100, fmt_found=2, bitrate=BR * 8, urlfile_cmd=True,
+             url_files=files if files is not None else {URL: (40 * BR, True, 0)})
+    a.update(kw)
+    return sim(text, **a)
+
+
+s = wsim(keys={450: "right", 455: "right", 1600: "esc"})
+code = s.run(snap_at=(100, 400, 458, 600))
+gt = re.search(r"> (\d\d):(\d\d)", s.snapshots[458])
+gt = int(gt.group(1)) * 60 + int(gt.group(2)) if gt else -1
+t("URL file: AUDIO_URL_FILE from byte 0, not AUDIO_URL", s.url_offsets == [0] and 0x98 not in s.cmds,
+  (s.url_offsets, [hex(c) for c in s.cmds if c >= 0x98]))
+t("URL file: the name of the path in File:", "song.mp3" in row(s.snapshots[100], "File:")
+  and "sig" not in row(s.snapshots[100], "File:"), row(s.snapshots[100], "File:"))
+t("URL file: no Connecting once it plays", "Connecting" not in s.snapshots[100], row(s.snapshots[100], "Conn"))
+t("URL file: the title of #EXTINF stays", "Web Song" in row(s.snapshots[100], "Title:"), row(s.snapshots[100], "Title:"))
+t("URL file: no length before the rate is measured", "--:--" in row(s.snapshots[100], " 00:"), row(s.snapshots[100], " 00:"))
+t("URL file: the length from LENGTH / the measured rate", "00:40" in s.snapshots[400], row(s.snapshots[400], " 00:"))
+t("URL file: two keys gathered, +20 s shown at once", 25 <= gt <= 29, row(s.snapshots[458], " 00:"))
+t("URL file: one FLUSH for both keys, at that time", s.flushes == [gt * BR], (s.flushes, gt))
+t("URL file: the time from the seek on", any("> 00:%02d" % (gt + k) in s.snapshots[600] for k in range(0, 5)),
+  (gt, row(s.snapshots[600], " 00:")))
+t("URL file: no AUDIO_END (it would cut the file)", not s.end_in_url)
+t("URL file: its end -> the next entry", s.start_fmts == [0, 1], s.start_fmts)
+
+# %XX and UTF-8 in the name of the path
+U2 = "http://h/m/%D0%A2%D0%B5%D1%81%D1%82%20%2B%zz.mp3".encode()
+s = wsim(b"#EXTINF:40,X\n" + U2 + b"\n", files={U2: (40 * BR, True, 0)}, keys={120: "esc"})
+s.run(snap_at=(100,))
+t("URL file: %XX and UTF-8 of the name decoded", "Тест +%zz.mp3" in row(s.snapshots[100], "File:"), row(s.snapshots[100], "File:"))
+
+# a server without ranges (200): plays, no seek
+s = wsim(files={URL: (40 * BR, False, 0)}, keys={450: "right", 500: "esc"})
+s.run()
+t("URL file without ranges: no FLUSH", s.flushes == [] and 0x93 not in s.cmds, s.flushes)
+
+# a stream (no length): AUDIO_URL instead, the radio with its titles
+s = wsim(files={}, radio_meta={20: ("Test FM", "Artist - Song")}, keys={200: "esc"})
+s.run(snap_at=(150,))
+c9 = [c for c in s.cmds if c in (0x98, 0x9A)]
+t("URL stream: AUDIO_URL_FILE, then AUDIO_URL", c9 == [0x9A, 0x98] and s.urls == [URL, URL], (c9, s.urls))
+t("URL stream: the titles of the station", "Artist - Song" in row(s.snapshots[150], "Title:"), row(s.snapshots[150], "Title:"))
+
+# the next URL entry starts at byte 0 after a seek in the one before
+two = b"#EXTINF:40,One\n" + URL + b"\n#EXTINF:40,Two\n" + URL + b"\n"
+s = wsim(two, keys={450: "right", 550: "space", 700: "esc"})
+s.run()
+t("URL file: the next entry from byte 0 after a FLUSH", s.url_offsets == [0, 0] and len(s.flushes) == 1,
+  (s.url_offsets, s.flushes))
+
+# an MP3 with a tag of 300 KB (a cover): the length and the seek count the frames only
+TAG = 300 * 1024
+s = wsim(files={URL: (TAG + 40 * BR, True, TAG)}, keys={600: "right", 800: "esc"})
+s.run(snap_at=(580,))
+t("URL MP3 with a big tag: the length without it", "00:40" in s.snapshots[580], row(s.snapshots[580], " 00:"))
+t("URL MP3 with a big tag: the seek after the tag",
+  len(s.flushes) == 1 and abs(s.flushes[0] - TAG - (s.flushes[0] - TAG + BR // 2) // BR * BR) < 2000 and s.flushes[0] > TAG,
+  s.flushes)
+
+# FLAC from a URL: the length of the ESP (TOTAL / RATE), the seek in proportion
+FL = 40 * 176400
+s = wsim(files={URL: (FL, True, 0)}, fmt_found=4, bitrate=0, total=40 * 44100, byte_rate=176400, bits=16,
+         keys={150: "right", 260: "esc"})
+s.run(snap_at=(140,))
+t("URL FLAC: the length from TOTAL", "00:40" in s.snapshots[140], row(s.snapshots[140], " 00:"))
+t("URL FLAC: the seek in proportion", len(s.flushes) == 1 and s.flushes[0] % (FL // 40) == 0 and s.flushes[0], s.flushes)
+
+# an older firmware (no AUDIO_URL_FILE): radio as before, no seek
+s = wsim(urlfile_cmd=False, keys={150: "right", 200: "esc"})
+s.run()
+t("older firmware: AUDIO_URL after the refused AUDIO_URL_FILE", [c for c in s.cmds if c in (0x98, 0x9A)] == [0x9A, 0x98]
+  and s.flushes == [] and 0x93 not in s.cmds, [hex(c) for c in s.cmds if c >= 0x93])
 
 # -- encodings: CP1251 and UTF-8 (m3u8, BOM) names to CP866
 for what, text in (("CP1251", "Тест.wav\n".encode("cp1251")),

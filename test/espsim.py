@@ -28,7 +28,7 @@ class EspSim(Sim):
                  seekable=True, busy_polls=2, fmt_found=None, fail=0, late_push=(), late_polls=70000,
                  lost_wend=(), rearm=False, bitrate=0,
                  radio_meta=None, radio_fail=0, connect_frames=10, net=2, wifi=None,
-                 urlfile_cmd=False, url_files=None, fetch_rate=None, **kw):
+                 urlfile_cmd=False, url_files=None, fetch_rate=None, readahead=0, pcm_lag=0, **kw):
         self.esp = esp                  # an ESP answers on the SPI at all
         self.audio = audio              # its firmware has the audio player
         self.rate = rate
@@ -60,6 +60,12 @@ class EspSim(Sim):
         self.urlfile_cmd = urlfile_cmd
         self.url_files = url_files or {}
         self.fetch_rate = fetch_rate        # bytes per frame from the network
+        # dr_mp3 of the ESP: it takes up to readahead bytes out of the ring when it
+        # holds under 16 KB (POS jumps by those), its average bitrate counts only
+        # the bytes decoded; pcm_lag frames decoded but not played (the PCM ring)
+        self.readahead = readahead
+        self.pcm_lag = pcm_lag
+        self.u_io = 0
         self.ufile = False
         self.u_len = self.u_tag = self.u_pos = self.u_dec = self.u_off0 = 0
         self.u_ranges = False
@@ -194,7 +200,8 @@ class EspSim(Sim):
                          self.bits_ if self.opened else 0, self.url_bitrate() if self.opened else 0,
                          self.meta_seq & 0xFF)
         known = self.ufile and self.radio_t >= self.connect_frames
-        struct.pack_into("<II", r, 0x31, self.u_len if known else 0, self.u_dec if self.ufile else 0)
+        struct.pack_into("<II", r, 0x31, self.u_len if known else 0,
+                         max(self.u_io, self.u_dec) if self.ufile else 0)
 
     def command(self, c):
         self.cmds.append(c)
@@ -264,7 +271,7 @@ class EspSim(Sim):
             self.radio = self.ufile = True
             self.radio_t = 0
             self.u_len, self.u_ranges, self.u_tag = self.url_files.get(self.url, (0, False, 0))
-            self.u_pos = self.u_dec = self.u_off0 = off
+            self.u_pos = self.u_dec = self.u_off0 = self.u_io = off
             self.meta = [b"", b""]
             self.meta_seq += 1
             self.cur = [None, bytearray()]
@@ -331,7 +338,7 @@ class EspSim(Sim):
                 self.status(ERR_INV_STATE)
                 return
             self.flushes.append(off)
-            self.u_pos = self.u_dec = self.u_off0 = off
+            self.u_pos = self.u_dec = self.u_off0 = self.u_io = off
             self.ring = self.consumed = self.played = 0
             self.a_state = A_WAIT
             self.a_end = False
@@ -446,7 +453,8 @@ class EspSim(Sim):
             return self.bitrate
         if self.played < self.rate:
             return 0
-        return (self.u_dec - self.u_off0) * 8 * self.rate // self.played
+        lag = self.pcm_lag if self.played else 0
+        return (self.u_dec - self.u_off0) * 8 * self.rate // (self.played + lag)
 
     def url_frame(self):
         """AUDIO_URL_FILE: connect_frames to the headers, then the network fills
@@ -478,5 +486,7 @@ class EspSim(Sim):
             self.u_dec += d
             self.consumed += d
             self.played = self.consumed * self.rate // self.byte_rate
+            if self.readahead and max(self.u_io, self.u_dec) - self.u_dec < 16384:
+                self.u_io = self.u_dec + min(self.readahead, self.ring)
             if self.ring == 0 and self.a_end:
                 self.a_state = A_ENDED

@@ -19,7 +19,7 @@ treble and the EMU build were taken out, so the two have diverged; fixes to the 
 - `src/main.asm`: header (extensions MP3 WAV OGG FLA: WC takes 3 letters of `.flac`), entry, main
   loop, keys, seek (offset = audio_start + t * alen / total_sec, then AUDIO_FLUSH with that offset),
   exit, variables (#AC00, not in the file; `vol` is in the file, kept while WC keeps the plugin).
-  The code ends near #AA00 (1.2.0): check the ASSERT of code_end when adding.
+  The code ends near #AADB (1.2.1): check the ASSERT of code_end when adding.
 - `src/esp.asm`: SPI primitives (WR_REGS / RD_REGS / WR_DATA / W_END), the player commands, the
   stream line of WAV / FLAC / Ogg, the diagnostic window. A PUSH is padded with zeros to a multiple
   of 4 bytes: the DMA of the ESP32-S3 takes words, an odd length stalled the stream on the board.

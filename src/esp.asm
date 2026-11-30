@@ -25,6 +25,7 @@ E_CMD_GET_VER   equ #02
 E_CMD_SET_URL   equ #18
 E_CMD_URL       equ #98
 E_CMD_META      equ #99
+E_CMD_URLFILE   equ #9A         ; a file from the URL: HTTP ranges, seek, its end
 E_REG_STR_SIZE  equ #02
 E_REG_STR_DATA  equ #03
 E_CMD_START     equ #90
@@ -64,6 +65,7 @@ M2S_WAITS       equ 4           ; esp_wait rounds for the M2S of a PUSH
 WEND_TRIES      equ 3           ; W_END sent again while the ESP stays in M2S
 A_FLAG_RADIO    equ #08
 A_FLAG_CONNECT  equ #10
+A_FLAG_FILE     equ #20
 
 ;; ---------------------------------------------------------------------------
 ;; SPI primitives
@@ -234,6 +236,65 @@ esp_start:
 ;; Radio: the URL in pe_buf + 1 to the ESP (SET_URL), then AUDIO_URL
 ;; OUT: CF = 1 refused
 esp_radio:
+    call url_prep
+    ret c
+esp_radio_cmd:
+    ld e,A_FMT_AUTO             ; the format from Content-Type
+    ld a,E_CMD_URL
+    call esp_run_p
+    ld (esp_ans),a
+    ret c
+    cp E_ST_READY
+    scf
+    ret nz
+    ld a,(vol)
+    call esp_volume
+    call esp_rd_state
+    or a
+    ret
+
+;; A URL of the play list: AUDIO_URL_FILE first (a file: HTTP ranges, seek, the
+;; end of the file is the end of the track); a firmware without it: radio
+;; (AUDIO_URL). Whether the URL is a file or a stream is known once the ESP has
+;; the headers (url_probe). OUT: CF = 1 refused
+esp_url:
+    ld a,(no_urlfile)
+    or a
+    jr nz,esp_radio
+    call url_prep
+    ret c
+    ld hl,0                     ; from byte 0: a FLUSH of the entry before
+    ld (esp_tmp4),hl            ; left its offset in the register
+    ld (esp_tmp4+2),hl
+    ld d,E_REG_OFFSET
+    ld hl,esp_tmp4
+    call esp_wr32
+    ld e,A_FMT_AUTO
+    ld a,E_CMD_URLFILE
+    call esp_run_p
+    ld (esp_ans),a
+    ret c
+    cp E_ERR_INV_CMD
+    jr nz,.ans
+    ld a,1
+    ld (no_urlfile),a           ; an older firmware: radio from now on
+    jr esp_radio_cmd
+.ans:
+    cp E_ST_READY
+    scf
+    ret nz
+    ld a,1
+    ld (urlfile),a
+    ld (urlprobe),a
+    ld a,(vol)
+    call esp_volume
+    call esp_rd_state
+    or a
+    ret
+
+;; The URL in pe_buf + 1 to the ESP (SET_URL); the stream variables set up
+;; OUT: CF = 1 not taken
+url_prep:
     xor a
     ld (esp_fmt),a              ; told by the ESP
     ld (esp_ended),a
@@ -251,19 +312,229 @@ esp_radio:
     call esp_send
     ld a,E_ST_BUSY              ; not taken: as a refused START
     ld (esp_ans),a
-    ret c
-    ld e,A_FMT_AUTO             ; the format from Content-Type
-    ld a,E_CMD_URL
-    call esp_run_p
-    ld (esp_ans),a
-    ret c
-    cp E_ST_READY
-    scf
-    ret nz
-    ld a,(vol)
-    call esp_volume
-    call esp_rd_state
+    ret                         ; CF of esp_send
+
+;; A URL started by AUDIO_URL_FILE, once a frame until it is known: a length =
+;; a file; data or sound without one = a stream (radio): AUDIO_URL instead, for
+;; its titles and its reconnects
+url_probe:
+    ld a,(esp_st + ST_STATE)
+    cp A_ST_ERROR
+    jr z,.over                  ; esp_fmt_update says why
+    ld hl,(esp_st + ST_LENGTH)
+    ld a,h : or l
+    ld hl,(esp_st + ST_LENGTH + 2)
+    or h : or l
+    jr nz,.file
+    ld a,(esp_st + ST_STATE)
+    cp A_ST_PLAY
+    jr nc,.stream               ; PLAY, DRAIN, ENDED without a length
+    ld hl,(esp_st + ST_BUFFERED)
+    ld a,h : or l
+    ld hl,(esp_st + ST_BUFFERED + 2)
+    or h : or l
+    ret z                       ; no headers yet
+.stream:
+    xor a
+    ld (urlfile),a
+    ld (urlprobe),a
+    ld (esp_fmt_shown),a
+    call esp_radio
+    ret nc
+    ld a,EXIT_END               ; refused: the next entry
+    ld (exit_req),a
+    ret
+.file:
+    ld hl,(esp_st + ST_LENGTH) : ld (alen),hl
+    ld hl,(esp_st + ST_LENGTH + 2) : ld (alen+2),hl
+    call url_name
+.over:
+    xor a
+    ld (urlprobe),a
+    ret
+
+;; fname = the last part of the path of the URL (no query, %XX decoded, UTF-8
+;; or CP1251 to CP866): the File: line
+url_name:
+    ld hl,pe_buf + 1
+    ld de,0                     ; after the last '/'
+.scan:
+    ld a,(hl)
     or a
+    jr z,.got
+    cp '?'
+    jr z,.got
+    inc hl
+    cp '/'
+    jr nz,.scan
+    ld d,h
+    ld e,l
+    jr .scan
+.got:
+    ld a,d : or e
+    ret z
+    ld a,(de)
+    or a
+    ret z                       ; ends with '/': the URL stays
+    cp '?'
+    ret z
+    ld hl,lbuf
+.copy:
+    ld a,(de)
+    or a
+    jr z,.end
+    cp '?'
+    jr z,.end
+    cp '%'
+    jr nz,.put
+    push de
+    inc de
+    ld a,(de)
+    call hexnib
+    jr c,.bad
+    add a,a : add a,a : add a,a : add a,a
+    ld c,a
+    inc de
+    ld a,(de)
+    call hexnib
+    jr c,.bad
+    or c
+    pop bc                      ; the saved place, not needed
+    jr .put
+.bad:
+    pop de
+    ld a,'%'
+.put:
+    ld (hl),a
+    inc hl
+    inc de
+    jr .copy
+.end:
+    ld (hl),0
+    ld hl,lbuf
+    ld de,fname
+    ld b,255
+    call pl_conv
+    ld hl,fname
+    ld de,Y_FILE*256 + X_VAL
+    ld c,W_VAL
+    ld a,CLR_VALUE
+    jp prn_fld
+
+;; A = a hex digit -> A = 0..15; CF = 1 not one
+hexnib:
+    sub '0'
+    jr c,.no
+    cp 10
+    ccf
+    ret nc                      ; 0..9
+    add a,'0'
+    or #20
+    sub 'a'
+    jr c,.no
+    cp 6
+    jr nc,.no
+    add a,10                    ; CF = 0
+    ret
+.no:
+    scf
+    ret
+
+;; A file from a URL, once a frame: a gathered seek goes out after SEEK_WAIT
+;; frames without a key; the start of the audio of an MP3; the end of the track
+url_tick:
+    ld a,(seek_wait)
+    or a
+    jr z,.nowait
+    dec a
+    ld (seek_wait),a
+    jr nz,.nowait
+    ld hl,(seek_t)
+    call esp_seek_to
+.nowait:
+    call url_audio_start
+    ld a,(esp_st + ST_STATE)
+    cp A_ST_ENDED
+    ret nz
+    ld a,EXIT_END               ; not AUDIO_END: it would cut the file
+    ld (exit_req),a
+    ret
+
+;; MP3 from a URL: the tags before the audio are not read here (no file), so
+;; their size is found once from the ESP, after 3 s of sound and before a seek:
+;; POS (the byte the decoder takes next) minus the bytes played. Under 32 KB it
+;; is the read-ahead of the decoder: no tag. Then alen = LENGTH - audio_start:
+;; the length and the seek offsets count the frames only (a cover of 300 KB
+;; made the length 7 s too long at 320 kbit/s).
+url_audio_start:
+    ld a,(as_done)
+    or a
+    ret nz
+    ld a,(esp_st + ST_FMT)
+    or a
+    ret z                       ; the decoder not open yet
+    cp A_FMT_MP3
+    jp nz,.done
+    ld hl,(esp_base)
+    ld a,h : or l
+    jp nz,.done                 ; a seek came first
+    ld hl,(esp_st + ST_RATE + 2)
+    ld a,h : or l
+    jp nz,.done
+    ld hl,(esp_st + ST_RATE) : ld (dvd),hl
+    ld hl,0 : ld (dvd+2),hl
+    ld bc,50
+    call div32_16
+    ld bc,(dvd)                 ; samples per 1/50 s
+    ld a,b : or c
+    ret z
+    ld hl,(esp_st + ST_PLAYED) : ld (dvd),hl
+    ld hl,(esp_st + ST_PLAYED + 2) : ld (dvd+2),hl
+    call div32_16               ; ticks of 1/50 s played
+    ld hl,(dvd+2)
+    ld a,h : or l
+    jp nz,.done
+    ld hl,(dvd)
+    ld de,150
+    or a
+    sbc hl,de
+    add hl,de
+    ret c                       ; under 3 s: later
+    ld (step),hl
+    call esp_byterate
+    ret z                       ; no bitrate yet: later
+    ld (m32),hl
+    ld hl,0 : ld (m32+2),hl
+    ld bc,(step)
+    call mul32_16               ; DEHL = ticks * bytes per second
+    call st_dvd
+    ld bc,50
+    call div32_16               ; (dvd) = bytes played
+    ld hl,(esp_st + ST_POS) : ld bc,(dvd) : or a : sbc hl,bc : ld (tmp4),hl
+    ld hl,(esp_st + ST_POS + 2) : ld bc,(dvd+2) : sbc hl,bc : ld (tmp4+2),hl
+    jp c,.done                  ; played past POS: no tag
+    ld a,h : or l
+    jr nz,.tag
+    ld a,(tmp4+1)
+    cp #80
+    jp c,.done                  ; under 32 KB
+.tag:
+    ld hl,(esp_st + ST_LENGTH) : ld bc,(tmp4) : or a : sbc hl,bc : ld (alen),hl
+    ld hl,(esp_st + ST_LENGTH + 2) : ld bc,(tmp4+2) : sbc hl,bc : ld (alen+2),hl
+    jr c,.whole
+    ld hl,(tmp4) : ld (audio_start),hl
+    ld hl,(tmp4+2) : ld (audio_start+2),hl
+    call esp_total
+    jp c,.done
+    ld (total_sec),hl
+    call ui_total
+    jp .done
+.whole:
+    ld hl,(esp_st + ST_LENGTH) : ld (alen),hl
+    ld hl,(esp_st + ST_LENGTH + 2) : ld (alen+2),hl
+.done:
+    ld a,1
+    ld (as_done),a
     ret
 
 ;; Radio: a new station name / title (META_SEQ changed): into fname / f_title
@@ -343,7 +614,10 @@ esp_flush:
     ld (esp_sent_end),a
     ld a,E_CMD_FLUSH
     call esp_run
-    jp esp_rd_state
+    push af
+    call esp_rd_state
+    pop af                      ; A = the status of FLUSH, CF = 1 no answer
+    ret
 
 ;; A = 1 pause / 0 go on
 esp_pause:
@@ -545,8 +819,15 @@ esp_tick:
     ld (esp_ended),a
     ret
 
-;; Elapsed seconds: esp_base + played / rate. OUT: HL (#FFFF: not known)
+;; Elapsed seconds: esp_base + played / rate, or the time of a seek being
+;; gathered. OUT: HL (#FFFF: not known)
 esp_elapsed:
+    ld a,(seek_wait)
+    or a
+    jr z,.played
+    ld hl,(seek_t)
+    ret
+.played:
     ld hl,(esp_st + ST_RATE)
     ld a,h : or l
     ld hl,#FFFF
@@ -751,6 +1032,12 @@ esp_fmt_update:
     ld a,(fcnt)
     or a
     ret nz
+    ld a,(urlfile)
+    or a
+    jr z,.notfile
+    call ui_status              ; "Connecting" at a seek or a reconnect, gone after
+    jr .len                     ; the length from the ESP (MP3: no frame scan here)
+.notfile:
     ld a,(radio)
     or a
     jr z,.aac

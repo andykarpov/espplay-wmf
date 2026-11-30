@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 (2026-11-30)
+
+Files from a URL need the ESP firmware with `AUDIO_URL_FILE` (0x9A, Korochinskiy
+[PR #8](https://git.alexkorochinskiy.ru/alex/ZIFI32--ESP32-/pulls/8); for the Karabas Mini G the build in
+karabas-go `firmware/esp32-s3` of 2026-11-30, third build, or newer). The tslabs firmware does not have it yet.
+
+- A file on a web server in a play list (`http://host/music/song.mp3`) plays as a file: its length,
+  seek with Left / Right (the keys are gathered, one request after 0.3 s without a key: each seek is
+  a new HTTP request, the sound comes back in a few seconds), the next entry at its end, and the ESP
+  goes on from the byte where a dropped connection stopped. A server that does not take HTTP ranges
+  (answers 200): the file plays, without seek.
+- **File** shows the name of the path (`%XX` and UTF-8 decoded). MP3: the size of the tags before
+  the audio (a cover) is found from the ESP after 3 s, so the length and the seek count the frames.
+- The player tries `AUDIO_URL_FILE` first. A URL without a length is a stream: it goes on as radio
+  (`AUDIO_URL`, the station and its titles), as does every URL on a firmware without the command.
+- The variables moved to #AC00 and the read buffer to #B800: the code had no room left.
+
 ## 1.1.1 (2026-11-28)
 
 - Fixed: at a switch to the next file the player could stop with its window drawn, `--:--`,

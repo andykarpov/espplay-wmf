@@ -5,7 +5,7 @@
 ;;
 ;; Build: sjasmplus --inc=src src/main.asm  ->  ESPPLAY.WMF
 
-    DEFINE VERSION "1.2.0"
+    DEFINE VERSION "1.2.1"
 
 CPU_CLOCK       equ 2           ; TURBOPL: 0 = 3.5, 1 = 7, 2 = 14 MHz
 SEEK_SEC        equ 10          ; seconds per <- / ->
@@ -134,6 +134,7 @@ play_file:
     ld (seek_wait),a
     ld (ur_state),a
     ld (ur_seeked),a
+    ld (ur_fix),a
     ld (ur_br),a
     ld (ur_br+1),a
     ld hl,wnd_tpl
@@ -786,7 +787,8 @@ seek_t      ds 2                ; its time
 seek_dst    ds 2
 ur_state    ds 1                ; url_rate: 1 = its point (ur_p0, ur_t0) taken
 ur_seeked   ds 1                ; a seek came: no tag size any more
-ur_p0       ds 4
+ur_fix      ds 1                ; the rate is a bitrate of the MP3 table: kept
+ur_p0       ds 4                ; bytes taken * 50 at ur_t0
 ur_t0       ds 2
 ur_br       ds 2                ; bytes per second measured, 0 not yet
 meta_seen   ds 1

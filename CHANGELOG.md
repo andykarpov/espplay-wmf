@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 (2026-11-30)
+
+- Fixed: a file from a URL showed a bitrate and a length that jumped every few seconds (a CBR MP3
+  of 192 kbit/s, 57:55: 186..214 kbps and 51:44..59:34), worst after a seek. The player measured
+  how fast the ESP took the file (POS), and the MP3 decoder of the ESP takes up to 64 KB ahead. Now
+  the rate comes from the average bitrate of the ESP (without that read-ahead) at two points, 4 s
+  and 12 s or more into the sound, so the tags before the audio cancel out. An MP3 within 3 % of a
+  bitrate of the MPEG table gets that one (CBR) and keeps it for the track, seeks too. The length
+  is shown after about 12 s (was 6 s); with a big cover (300 KB) the exact bitrate after about 25 s.
+
 ## 1.2.0 (2026-11-30)
 
 Files from a URL need the ESP firmware with `AUDIO_URL_FILE` (0x9A, Korochinskiy

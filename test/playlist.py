@@ -136,9 +136,11 @@ def wsim(text=web, files=None, **kw):
     return sim(text, **a)
 
 
-s = wsim(keys={450: "right", 455: "right", 1600: "esc"})
-code = s.run(snap_at=(100, 400, 458, 600))
-gt = re.search(r"> (\d\d):(\d\d)", s.snapshots[458])
+s = wsim(keys={750: "right", 755: "right", 1900: "esc"})
+code = s.run(snap_at=(100, 700, 745, 758, 900))
+t0 = re.search(r"> (\d\d):(\d\d)", s.snapshots[745])
+t0 = int(t0.group(1)) * 60 + int(t0.group(2)) if t0 else -100
+gt = re.search(r"> (\d\d):(\d\d)", s.snapshots[758])
 gt = int(gt.group(1)) * 60 + int(gt.group(2)) if gt else -1
 t("URL file: AUDIO_URL_FILE from byte 0, not AUDIO_URL", s.url_offsets == [0] and 0x98 not in s.cmds,
   (s.url_offsets, [hex(c) for c in s.cmds if c >= 0x98]))
@@ -147,11 +149,11 @@ t("URL file: the name of the path in File:", "song.mp3" in row(s.snapshots[100],
 t("URL file: no Connecting once it plays", "Connecting" not in s.snapshots[100], row(s.snapshots[100], "Conn"))
 t("URL file: the title of #EXTINF stays", "Web Song" in row(s.snapshots[100], "Title:"), row(s.snapshots[100], "Title:"))
 t("URL file: no length before the rate is measured", "--:--" in row(s.snapshots[100], " 00:"), row(s.snapshots[100], " 00:"))
-t("URL file: the length from LENGTH / the measured rate", "00:40" in s.snapshots[400], row(s.snapshots[400], " 00:"))
-t("URL file: two keys gathered, +20 s shown at once", 25 <= gt <= 29, row(s.snapshots[458], " 00:"))
+t("URL file: the length from LENGTH / the measured rate", "00:40" in s.snapshots[700], row(s.snapshots[700], " 00:"))
+t("URL file: two keys gathered, +20 s shown at once", t0 + 19 <= gt <= t0 + 21, (t0, row(s.snapshots[758], " 00:")))
 t("URL file: one FLUSH for both keys, at that time", s.flushes == [gt * BR], (s.flushes, gt))
-t("URL file: the time from the seek on", any("> 00:%02d" % (gt + k) in s.snapshots[600] for k in range(0, 5)),
-  (gt, row(s.snapshots[600], " 00:")))
+t("URL file: the time from the seek on", any("> 00:%02d" % (gt + k) in s.snapshots[900] for k in range(0, 5)),
+  (gt, row(s.snapshots[900], " 00:")))
 t("URL file: no AUDIO_END (it would cut the file)", not s.end_in_url)
 t("URL file: its end -> the next entry", s.start_fmts == [0, 1], s.start_fmts)
 
@@ -175,19 +177,26 @@ t("URL stream: the titles of the station", "Artist - Song" in row(s.snapshots[15
 
 # the next URL entry starts at byte 0 after a seek in the one before
 two = b"#EXTINF:40,One\n" + URL + b"\n#EXTINF:40,Two\n" + URL + b"\n"
-s = wsim(two, keys={450: "right", 550: "space", 700: "esc"})
+s = wsim(two, keys={750: "right", 850: "space", 1000: "esc"})
 s.run()
 t("URL file: the next entry from byte 0 after a FLUSH", s.url_offsets == [0, 0] and len(s.flushes) == 1,
   (s.url_offsets, s.flushes))
 
 # an MP3 with a tag of 300 KB (a cover): the length and the seek count the frames only
 TAG = 300 * 1024
-s = wsim(files={URL: (TAG + 40 * BR, True, TAG)}, keys={600: "right", 800: "esc"})
-s.run(snap_at=(580,))
-t("URL MP3 with a big tag: the length without it", "00:40" in s.snapshots[580], row(s.snapshots[580], " 00:"))
+s = wsim(files={URL: (TAG + 40 * BR, True, TAG)}, keys={800: "right", 1000: "esc"})
+s.run(snap_at=(780,))
+t("URL MP3 with a big tag: the length without it", "00:40" in s.snapshots[780], row(s.snapshots[780], " 00:"))
 t("URL MP3 with a big tag: the seek after the tag",
   len(s.flushes) == 1 and abs(s.flushes[0] - TAG - (s.flushes[0] - TAG + BR // 2) // BR * BR) < 2000 and s.flushes[0] > TAG,
   s.flushes)
+
+# with the PCM lag the tag biases the first points (336 kbps at 17 s): 320 later
+s = wsim(files={URL: (TAG + 40 * BR, True, TAG)}, readahead=65536, pcm_lag=16384, keys={1500: "esc"})
+s.run(snap_at=(1480,))
+t("URL MP3, big tag, read-ahead + PCM lag: 320 kbps, 00:40 within 30 s",
+  "00:40" in s.snapshots[1480] and "320 kbps" in row(s.snapshots[1480], "MPEG"),
+  (row(s.snapshots[1480], "MPEG"), row(s.snapshots[1480], "> ")))
 
 # FLAC from a URL: the length of the ESP (TOTAL / RATE), the seek in proportion
 FL = 40 * 176400
@@ -202,6 +211,22 @@ s = wsim(urlfile_cmd=False, keys={150: "right", 200: "esc"})
 s.run()
 t("older firmware: AUDIO_URL after the refused AUDIO_URL_FILE", [c for c in s.cmds if c in (0x98, 0x9A)] == [0x9A, 0x98]
   and s.flushes == [] and 0x93 not in s.cmds, [hex(c) for c in s.cmds if c >= 0x93])
+
+# CBR 192 of 58 min (the user's podcast, 83404300 bytes = 57:55): the dr_mp3 of the
+# ESP takes up to 64 KB ahead (POS jumps), the PCM ring lags 0.37 s; the bitrate and
+# the length must not jump, also after a seek (1.2.0: 186..214 kbps, 51:44..59:34)
+BR2, L2 = 24000, 83404300
+snaps = tuple(range(300, 2600, 20))
+s = wsim(b"#EXTINF:-1,Pod\n" + URL + b"\n", files={URL: (L2, True, 0)}, byte_rate=BR2, bitrate=BR2 * 8,
+         readahead=65536, pcm_lag=16384, keys={1200: "right", 2600: "esc"})
+s.run(snap_at=snaps)
+lines = [(f, row(s.snapshots[f], "MPEG"), re.search(r"(\d\d:\d\d)\W*$", row(s.snapshots[f], "> ")))
+         for f in snaps]
+known = [(f, ln, m.group(1) if m else "") for f, ln, m in lines if "kbps" in ln]
+bad = [(f, ln.strip(), tt) for f, ln, tt in known if "192 kbps" not in ln or tt != "57:55"]
+t("URL CBR 192: the bitrate and the length known within 15 s", known and known[0][0] <= 750, known[:1])
+t("URL CBR 192: always 192 kbps and 57:55 (read-ahead, seek)", not bad, bad[:4])
+t("URL CBR 192: the seek went out", len(s.flushes) == 1, s.flushes)
 
 # -- encodings: CP1251 and UTF-8 (m3u8, BOM) names to CP866
 for what, text in (("CP1251", "Тест.wav\n".encode("cp1251")),

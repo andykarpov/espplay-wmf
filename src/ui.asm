@@ -2,7 +2,7 @@
 ;; corner, the text area is x = 1..WIN_W-2, y = 1..WIN_H-2.
 
 WIN_W           equ 64
-WIN_H           equ 18
+WIN_H           equ 25
 WIN_X           equ (80 - WIN_W) / 2
 
 Y_FILE          equ 1
@@ -13,9 +13,11 @@ Y_YEAR          equ 6
 Y_FMT           equ 8
 Y_DEC           equ 9
 Y_PROG          equ 11
-Y_STAT          equ 12          ; rows 12 and 13 are kept for the L/R peaks
-Y_BUF           equ 14
-Y_KEYS          equ 16
+Y_STAT          equ 13          ; the status and the list: right of the L / R meters (vis.asm)
+X_STAT          equ 42
+W_STAT          equ WIN_W - 1 - X_STAT
+Y_BUF           equ 21
+Y_KEYS          equ 23
 
 X_VAL           equ 10          ; values of File / Title / Artist / Album
 W_VAL           equ WIN_W - 1 - X_VAL
@@ -128,7 +130,7 @@ ui_draw_all:
     ld bc,S_HEAD_LEN
     ld a,CLR_HEAD
     call prn
-    ld b,4
+    ld b,SEP_ROWS
     ld hl,sep_rows
 .sep:
     push bc
@@ -165,6 +167,8 @@ ui_draw_all:
     pop hl
     jr .lab
 .vals:
+;; The values again (after the stream started), the window as it is
+ui_fill:
     ld hl,fname
     ld de,Y_FILE*256 + X_VAL
     ld c,W_VAL
@@ -318,8 +322,8 @@ ui_list:
     xor a
     ld (de),a
     ld hl,lstbuf
-    ld de,(Y_STAT+1)*256 + 2
-    ld c,30
+    ld de,(Y_STAT+1)*256 + X_STAT
+    ld c,W_STAT
     ld a,CLR_LABEL
     jp prn_fld
 
@@ -334,9 +338,13 @@ ui_status:
     ld a,(radio)
     or a
     jr z,.p
+    ld a,(starting)             ; the window is up before the ESP took the URL
+    or a
+    jr nz,.cn
     ld a,(esp_st + ST_FLAGS)
     and A_FLAG_CONNECT
     jr z,.p
+.cn:
     ld hl,s_conn
 .p:
     ld a,(paused)
@@ -344,8 +352,8 @@ ui_status:
     jr z,.out
     ld hl,s_paused
 .out:
-    ld de,Y_STAT*256 + 2
-    ld c,30
+    ld de,Y_STAT*256 + X_STAT
+    ld c,W_STAT
     ld a,CLR_VALUE
     jp prn_fld
 
@@ -692,7 +700,8 @@ wnd_tpl:
     db 0, 0, 1, 0, 0, 0
 WND_SIZE        equ $ - wnd_tpl
 
-sep_rows:   db 2, 7, 10, 15
+sep_rows:   db 2, 7, 10, 15, 20, 22
+SEP_ROWS    equ $ - sep_rows
 
 labels:
     db Y_FILE,   2 : dw s_l_file
@@ -722,7 +731,7 @@ s_l_vol:    db "Vol:",0
 s_l_buf:    db "Buf",0
 s_list:     db "List: ",0
 s_of:       db " / ",0
-s_keys:     db "Spc:next P:prev <>:seek S:pause +-:vol Esc:exit",0
+s_keys:     db "Spc:next P:prev <>:seek S:pause +-:vol A:spectrum Esc:exit",0
 s_esp:      db "ESP32",0
 s_notag:    db "(no ID3v2 tag)",0
 s_paused:   db "Paused",0

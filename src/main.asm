@@ -78,6 +78,8 @@ entry:
 .byext:
     xor a
     ld (no_urlfile),a           ; AUDIO_URL_FILE tried again at every start
+    ld (vis_none),a             ; AUDIO_GET_VIS too
+    ld (vis_patched),a
     ; copy the name before any WC call can move it
     ld hl,(name_ptr)
     ld de,fname
@@ -158,24 +160,11 @@ play_file:
 
     xor a
     ld (esp_fmt_shown),a
-    ld a,(radio)
-    or a
-    jr z,.file
-    call esp_url                ; a URL of the play list: the ESP reads it
-    jr .go
-.file:
-    call esp_start
-.go:
-    jr nc,.started
-    call diag                   ; the ESP refused the stream: say what it answered
-    xor a                       ; WCX_ESC
-    ret
-.started:
-    call rd_init
-    ; tags and frames: MP3 only; the others go to the ESP from byte 0
+    ; the window at once, before the network and the ESP (a URL may take seconds)
     xor a
     ld (id3_found),a
     ld (fmt_ok),a
+    ld (esp_fmt),a
     ld hl,0
     ld (bps),hl
     ld (total_sec),hl
@@ -188,6 +177,36 @@ play_file:
     ld (f_year),a
     ld (f_track),a
     ld (f_genre),a
+    ld (esp_st + ST_FLAGS),a
+    ld (esp_st + ST_STATE),a
+    call entry_title            ; the title of the play list meanwhile
+    ld a,1
+    ld (starting),a
+    WCALL WCF_GEDPL
+    call ui_draw_all
+    ld a,(radio)
+    or a
+    jr z,.file
+    call esp_url                ; a URL of the play list: the ESP reads it
+    jr .go
+.file:
+    call esp_start
+.go:
+    push af
+    xor a
+    ld (starting),a
+    pop af
+    jr nc,.started
+    push af
+    ld ix,wnd                   ; the window off before the message
+    WCALL WCF_RRESB
+    pop af
+    call diag                   ; the ESP refused the stream: say what it answered
+    xor a                       ; WCX_ESC
+    ret
+.started:
+    call rd_init
+    ; tags and frames: MP3 only; the others go to the ESP from byte 0
     ld a,(esp_fmt)
     cp A_FMT_MP3
     jr z,.mp3
@@ -208,29 +227,13 @@ play_file:
 .alen:
     call mpeg_scan
 .seekst:
-    ; no title in the tags: the one of the play list
-    ld a,(pl_mode)
-    or a
-    jr z,.notitle
-    ld a,(f_title)
-    or a
-    jr nz,.notitle
-    ld a,(pe_title)
-    or a
-    jr z,.notitle
-    ld hl,pe_title
-    ld de,f_title
-    ld bc,FLD_LEN + 1
-    ldir
-    ld a,1
-    ld (id3_found),a
-.notitle:
+    call entry_title
     ld hl,(audio_start)
     ld de,(audio_start+2)
     call rd_seek
 
-    WCALL WCF_GEDPL
-    call ui_draw_all
+    call ui_fill                ; the tags and the stream now known
+    call vis_start
     call keys_up                ; the ENTER that started us must be released
     ld hl,(WC_TMN)
     ld (last_tmn),hl
@@ -266,9 +269,29 @@ main_loop:
     call frame_tick
     jr main_loop
 
+;; No title in the tags: the one of the play list entry
+entry_title:
+    ld a,(pl_mode)
+    or a
+    ret z
+    ld a,(f_title)
+    or a
+    ret nz
+    ld a,(pe_title)
+    or a
+    ret z
+    ld hl,pe_title
+    ld de,f_title
+    ld bc,FLD_LEN + 1
+    ldir
+    ld a,1
+    ld (id3_found),a
+    ret
+
 ;; Once per frame: redraw a part of the window, watch the end of the track
 frame_tick:
     call esp_tick
+    call vis_frame
     ld a,(urlprobe)
     or a
     call nz,url_probe
@@ -444,6 +467,7 @@ keys:
     cp '+' : jp z,vol_up
     cp '=' : jp z,vol_up
     cp '-' : jp z,vol_down
+    cp 'a' : jp z,vis_toggle
     ret
 .esc:
     ld a,EXIT_ESC
@@ -652,6 +676,7 @@ do_exit:
     ld a,(exit_req)
     cp EXIT_END
     call nz,esp_stop            ; stop the sound unless the track played out
+    call vis_stop               ; the font of WC back
     ld ix,wnd
     WCALL WCF_RRESB
     ; a play list: the next / previous entry, Esc or its end back to WC
@@ -710,9 +735,11 @@ exit_panel:
     include "ui.asm"
     include "playlist.asm"
     include "wifi.asm"
+    include "vis.asm"
 
-;; Kept while WC keeps the plugin loaded: the volume of the last track
+;; Kept while WC keeps the plugin loaded: the volume of the last track, the analyzer on
 vol         db VOL_START
+vis_on      db 1
 
 code_end:
     ds (512 - ($ & 511)) & 511
@@ -721,10 +748,26 @@ code_end:
 ;; ---------------------------------------------------------------------------
 ;; Variables and buffers: not in the file, set up at run time
 ;; ---------------------------------------------------------------------------
-    ORG #AC00
-    ASSERT code_end <= $
+    ORG code_end                ; right after the code (the padding of the file is loaded here too)
 vars:
 entry_sp    ds 2
+starting    ds 1                ; the window is up, the ESP has not taken the stream yet
+; vis.asm
+vis_none    ds 1                ; the firmware has no AUDIO_GET_VIS
+vis_patched ds 1                ; chars 1..5 of the WC font are the bar glyphs
+vis_lo      ds 1
+vis_raw     ds VIS_LEN
+vis_state:
+vis_lv      ds VIS_BANDS        ; bars 0..8
+vis_cap     ds VIS_BANDS
+vis_hold    ds VIS_BANDS
+vis_m       ds 2                ; meters 0..46
+vis_mp      ds 2                ; their peaks
+vis_mh      ds 2
+vis_frm     ds 1
+VIS_STATE_LEN equ $ - vis_state
+vis_fsave   ds 40
+vbuf        ds W_SPEC
 call_type   ds 1
 panel_ix    ds 2
 name_ptr    ds 2

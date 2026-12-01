@@ -15,6 +15,7 @@ test: $(BINARY)
 	cd test && $(PYTHON) tags.py ../$(BINARY)
 	cd test && $(PYTHON) player.py ../$(BINARY)
 	cd test && $(PYTHON) playlist.py ../$(BINARY)
+	cd test && $(PYTHON) vis.py ../$(BINARY)
 
 clean:
 	rm -f $(BINARY)

@@ -268,7 +268,7 @@ t("F10: firmware version", "Firmware: ZiFi32 0.6.4, API 1" in txt, row(txt, "Fir
 t("F10: nothing played", 0x90 not in s.cmds, s.cmds)
 
 # -- the window on 30 and 36 lines, colours
-for hei, xy in ((36, (13, 9)), (30, (8, 6))):
+for hei, xy in ((36, (13, 5)), (30, (8, 2)), (25, (8, 0))):
     s = mp3(hei=hei, keys={20: "esc"})
     s.run()
     t("%d lines: the window centred" % hei, s.win[:2] == xy, s.win)
@@ -276,7 +276,7 @@ s = mp3(song, keys={60: "esc"})
 s.run(snap_at=(40,))
 cols = {"title bar": (0, 20, 0xF7), "label File:": (1, 2, 0x71), "value file": (1, 10, 0x7E),
         "label Decoder:": (9, 2, 0x71), "decoder name": (9, 11, 0x7E), "time": (11, 4, 0x70),
-        "progress bar": (11, 10, 0x71), "keys": (16, 1, 0x70), "separator": (2, 5, 0x7F)}
+        "progress bar": (11, 10, 0x71), "keys": (23, 1, 0x70), "separator": (2, 5, 0x7F)}
 for what, (y, x, want) in cols.items():
     got = s.attr_at(y, x)
     t("colour of %s is %02X" % (what, want), got == want, "%02X" % got)

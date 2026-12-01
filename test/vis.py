@@ -157,4 +157,28 @@ s.run(snap_at=(3,))
 t("radio: the window before the URL goes to the ESP", order[:2] == ["window", "0x18"], order)
 t("radio: Connecting... from the start", "Connecting" in s.snapshots[3], row(s.snapshots[3], "Conn"))
 
+# -- a radio entry after an MP3: while the network comes up, nothing of the MP3 before
+s = EspSim(WMF, c320, name=b"song.mp3", byte_rate=40000, fmt_found=2, keys={100: "esc"},
+           vis=lambda f: ([90] * 16, 100, 100))
+s.run()
+s.start(radio_pl, name=b"radio.m3u")
+s.__dict__.update(connect_frames=60, net=0)
+s.keys = {s.frame + 90: "esc"}
+early = []
+cmd1 = s.command
+
+
+def command2(c):
+    if c == 0x11 and not early:             # NETSTATE: the first call of the network part
+        early.append(s.text())
+    return cmd1(c)
+
+
+s.command = command2
+s.run()
+e = early[0] if early else ""
+t("radio after an MP3: the window up while the network comes", "Connecting" in e, e)
+t("radio after an MP3: no format, time or Buf of the MP3 before",
+  "Waiting for the ESP32" in e and "--:--" in row(e, ">") and "0%" in row(e, "Buf"), e)
+
 done()

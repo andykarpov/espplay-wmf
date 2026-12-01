@@ -177,8 +177,13 @@ play_file:
     ld (f_year),a
     ld (f_track),a
     ld (f_genre),a
-    ld (esp_st + ST_FLAGS),a
-    ld (esp_st + ST_STATE),a
+    ld (esp_base),hl            ; and nothing of the stream before (time, format, Buf)
+    ld hl,esp_st
+    ld b,ESP_ST_LEN
+.clst:
+    ld (hl),a
+    inc hl
+    djnz .clst
     call entry_title            ; the title of the play list meanwhile
     ld a,1
     ld (starting),a

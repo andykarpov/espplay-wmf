@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `ESPPLAY.WMF`: a Wild Commander plugin (plugin system #10, sjasmplus) for TS-Conf with ZiFi32
 (ESP32-S3 on the SPI, ports #77 / #57). It plays MP3 / WAV / Ogg / FLAC / AAC / M4A, play lists and radio on the audio stream player of
-the ESP firmware (`ESP_CMD_AUDIO_*` 0x90..0x9A, tslabs/zx-evo#97 + #98, `pentevo/esp32/doc/esp32-audio.md`;
-0x9A `AUDIO_URL_FILE` only in the Korochinskiy firmware, PR #8;
+the ESP firmware (`ESP_CMD_AUDIO_*` 0x90..0x9B, tslabs/zx-evo#97 + #98, `pentevo/esp32/doc/esp32-audio.md`;
+0x9A `AUDIO_URL_FILE` (PR #8) and 0x9B `AUDIO_GET_VIS` (PR #9) only in the Korochinskiy firmware;
 our fork andykarpov/zx-evo, branch `karabas/esp32-audio` / `karabas/esp32-release`). The plugin only reads the file
 and pushes it. It was made from the WC plugin of karabas-megabuzz (`firmware/src/wcplugin`,
 MEGABUZZ.WMF): window, ID3 parser, MPEG scan, reader. The Megabuzz backend, clock probing, bass /
@@ -18,12 +18,16 @@ treble and the EMU build were taken out, so the two have diverged; fixes to the 
 
 - `src/main.asm`: header (extensions MP3 WAV OGG FLA: WC takes 3 letters of `.flac`), entry, main
   loop, keys, seek (offset = audio_start + t * alen / total_sec, then AUDIO_FLUSH with that offset),
-  exit, variables (#AC00, not in the file; `vol` is in the file, kept while WC keeps the plugin).
-  The code ends near #AADB (1.2.1): check the ASSERT of code_end when adding.
+  exit, variables (right after the code, not in the file; `vol` and `vis_on` are in the file, kept
+  while WC keeps the plugin). Code and variables end near #B600 (1.3.0), BUF is at #B800: check the
+  ASSERTs when adding.
 - `src/esp.asm`: SPI primitives (WR_REGS / RD_REGS / WR_DATA / W_END), the player commands, the
   stream line of WAV / FLAC / Ogg, the diagnostic window. A PUSH is padded with zeros to a multiple
   of 4 bytes: the DMA of the ESP32-S3 takes words, an odd length stalled the stream on the board.
-- `src/ui.asm`: the window; `src/id3.asm`, `src/mpeg.asm` (MP3 only); `src/reader.asm` (buffered
+- `src/vis.asm`: the spectrum analyzer and the L / R meters (AUDIO_GET_VIS once a frame, the bar
+  glyphs in chars 1..5 of the WC font: page 1 at #C000 through port #13AF, as VGMPLAY.WMF; given
+  back in do_exit).
+- `src/ui.asm`: the window (25 rows; drawn before the ESP takes the stream, filled again after); `src/id3.asm`, `src/mpeg.asm` (MP3 only); `src/reader.asm` (buffered
   WC file stream, BUF 2 KB at #B800); `src/math.asm`; `src/wc*.asm` (WC API).
 - `test/`: `wcsim.py` (WC), `espsim.py` (the ESP: a model of `audio_stream.cpp`; keep it in step with
   the firmware), `tags.py`, `player.py`, `common.py`, `gen.sh` (ffmpeg test files into test/work).

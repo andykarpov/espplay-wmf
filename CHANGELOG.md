@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.3.0 (2026-12-02)
+
+The analyzer needs the ESP firmware with `AUDIO_GET_VIS` (0x9B, Korochinskiy
+[PR #9](https://git.alexkorochinskiy.ru/alex/ZIFI32--ESP32-/pulls/9); for the Karabas Mini G the build in
+karabas-go `firmware/esp32-s3` of 2026-12-02 or newer). With an older firmware the player works as
+before, without the analyzer.
+
+- Spectrum analyzer: 16 bars of 40 Hz .. 16 kHz in 4 rows (8 steps of 6 dB), striped as in
+  VGMPLAY.WMF, with caps that stay half a second and sink; the bars rise at once and fall fast when
+  high, slower when low. The glyphs are put into chars 1..5 of the WC font while the window is open
+  and given back at every exit.
+- L / R meters: 23 half-block cells (1 dB each from -46 dB), green / yellow / red, falling 1 dB a
+  frame; the dB of the peak, up at once and down at most once a second.
+- The levels are the whole sound of the ESP (tracker, OPL, sound effects, the stream) before its
+  volumes, read once a frame.
+- Key `A`: the analyzer and the meters on / off.
+- The window is 25 rows; the status and the list moved to the right of the meters.
+- The window comes up at once: a radio entry shows `Connecting...` while the ESP joins the network,
+  instead of a blank screen (nothing of the track before is shown meanwhile).
+
 ## 1.2.1 (2026-11-30)
 
 - Fixed: a file from a URL showed a bitrate and a length that jumped every few seconds (a CBR MP3

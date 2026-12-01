@@ -38,7 +38,7 @@ CH_LHALF        equ #DD             ; CP866 left half block
 CH_RHALF        equ #DE
 
 CLR_M_GREEN     equ %01110100
-CLR_M_YELLOW    equ %01110110
+CLR_M_YELLOW    equ %01111110
 CLR_M_RED       equ %01110010
 
 ;; At the start of a track, the window drawn: fresh levels, the glyphs, the labels
@@ -216,7 +216,8 @@ band_level:
     xor a
     ret
 
-;; The meters: fall 2 steps (1 dB) a frame, the peak held then falling.
+;; The meters: fall 2 steps (1 dB) a frame. The peak (shown in dB): up at once,
+;; down only once a second (to where the bar is then), so the number stays still.
 ;; IY: (+0) the bar, (+2) its peak, (+4) the hold of the peak
 vis_meters:
     push iy
@@ -256,13 +257,10 @@ vis_meters:
     ld (iy+4),PEAK_HOLD
     ret
 .ph:
-    ld a,(iy+4)
-    or a
-    jr z,.pd
     dec (iy+4)
-    ret
-.pd:
-    dec (iy+2)
+    ret nz
+    ld (iy+2),a                     ; the hold is over: the peak = the bar now, held again
+    ld (iy+4),PEAK_HOLD
     ret
 
 ;; 4 rows of 16 bars
@@ -363,7 +361,7 @@ cell_glyph:
 
 row_colours: db %01111010, %01111110, %01111100, %01110100    ; top .. bottom
 
-;; L and R: 23 cells of half blocks, green / yellow / red, the peak, the dB
+;; L and R: 23 cells of half blocks, green / yellow / red; the dB of the peak
 vis_draw_meters:
     ld hl,vis_m
     ld d,Y_METER
@@ -398,29 +396,6 @@ vis_draw_meters:
     ld a,e
     cp W_METER*2 + 2
     jr c,.cell
-    ; the peak, over the bar
-    ld a,c
-    cp b
-    jr c,.np
-    jr z,.np
-    dec a
-    srl a                           ; the cell of the peak
-    ld e,a
-    ld d,0
-    ld hl,vbuf
-    add hl,de
-    ld a,c
-    rrca
-    ld a,CH_LHALF                   ; odd: the left half
-    jr c,.ph
-    ld a,(hl)
-    cp CH_LHALF
-    ld a,CH_FULL                    ; the half of the bar and the peak
-    jr z,.ph
-    ld a,CH_RHALF
-.ph:
-    ld (hl),a
-.np:
     pop bc
     pop de
     push bc
@@ -446,7 +421,8 @@ vis_draw_meters:
     call prn
     pop de
     pop bc
-    ; "-25dB" from the level of the bar, "-inf" at 0
+    ; "-25dB" of the peak, "-inf" at 0
+    ld b,c
     ld hl,s_vis_inf
     ld a,b
     or a

@@ -91,7 +91,7 @@ t("labels L and R", s.screen[wy + Y_METER][wx + 2] == "L" and s.screen[wy + Y_ME
 t("bar colours by row", [s.attr[wy + Y_SPEC + r][wx + X_SPEC] for r in range(4)] == [0x7A, 0x7E, 0x7C, 0x74],
   [hex(s.attr[wy + Y_SPEC + r][wx + X_SPEC]) for r in range(4)])
 t("meter colours", [s.attr[wy + Y_METER][wx + X_METER + c] for c in (0, 15, 16, 20, 21, 22)] ==
-  [0x74, 0x74, 0x76, 0x76, 0x72, 0x72])
+  [0x74, 0x74, 0x7E, 0x7E, 0x72, 0x72])
 
 # -- a drop to silence at frame 30: the bars fall (fast high, slow low), the caps
 # stay 25 frames, then sink; the meters fall 1 dB a frame, their peak stays 1 s
@@ -105,10 +105,10 @@ t("drop: the bar falls a step a frame up high, the cap stays at the top", b33[1]
 t("drop: the bar down in ~17 frames (1 / 2 / 4 a step), the cap still held", b50 == (0, 8), b50)
 t("drop: the cap sinks after its hold", b62[1] is not None and b62[1] < 8, b62)
 t("drop: all gone", got[130][0] == (0, None), got[130][0])
-m33, m50 = got[33][1], got[50][1]
-t("drop: the meter falls 1 dB a frame, its peak held", m33[0].rstrip().endswith("▐") or
-  m33[0].rstrip().endswith("▌") or m33[0].count("█") < 23, m33)
-t("drop: the peak of the meter still there at 20 frames", any(c in m50[0] for c in "▌▐"), m50)
+m33, m50, m100 = got[33][1], got[50][1], got[100][1]
+t("drop: the meter bar falls 1 dB a frame", m33[0].count("\u2588") == 20 and "\u258c" not in m33[0] + m50[0], m33)
+t("drop: the dB shows the peak, still for 1 s", m33[1] == "0dB" and m50[1] == "0dB", (m33, m50))
+t("drop: after 1 s the dB goes to the bar (silence: -inf)", m100[1] == "-inf", m100)
 t("drop: the meter empty at the end", got[130][1][0].strip() == "" and got[130][1][1] == "-inf", got[130][1])
 
 # -- key A: off (no more polls, the area blank), on again

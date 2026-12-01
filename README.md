@@ -9,7 +9,7 @@ The plugin reads the file from the SD card and pushes it to the ESP32 over the S
 the OPL of ZiFi32.
 
 ```
-+----------------- ZiFi32 Audio Player v1.1.1 -----------------+
++----------------- ZiFi32 Audio Player v1.3.0 -----------------+
 | File:   01-kino-gruppa_krovi.mp3                             |
 |--------------------------------------------------------------|
 | Title:  Группа крови                                         |
@@ -22,10 +22,17 @@ the OPL of ZiFi32.
 |--------------------------------------------------------------|
 | ► 00:29 ██████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 01:35 |
 |                                                              |
-|                                                              |
+| L       ████████████████████       -6dB                      |
+| R       ███████████████████▌       -7dB                      |
+|--------------------------------------------------------------|
+|          ▔▔ ▔▔                                               |
+|       ██ ██ ██ ▄▄ ▔▔ ▔▔                ▔▔                    |
+|       ██ ██ ██ ██ ██ ██ ▄▄ ▔▔ ▔▔ ▄▄ ▄▄ ▔▔ ▔▔                 |
+|       ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ██ ▄▄ ▄▄ ▄▄        |
+|--------------------------------------------------------------|
 | Buf ████████ 99%                                             |
 |--------------------------------------------------------------|
-|Spc:next P:prev <>:seek S:pause +-:vol Esc:exit               |
+|Spc:next P:prev <>:seek S:pause +-:vol A:spectrum Esc:exit    |
 +--------------------------------------------------------------+
 ```
 
@@ -35,7 +42,9 @@ the OPL of ZiFi32.
   [tslabs/zx-evo#97](https://github.com/tslabs/zx-evo/pull/97); AAC, M4A and radio need
   [#98](https://github.com/tslabs/zx-evo/pull/98) (0x98, 0x99) on top of it; files from a URL with seek need
   `AUDIO_URL_FILE` (0x9A) of the Korochinskiy firmware
-  ([PR #8](https://git.alexkorochinskiy.ru/alex/ZIFI32--ESP32-/pulls/8)). Until they are merged, take the build
+  ([PR #8](https://git.alexkorochinskiy.ru/alex/ZIFI32--ESP32-/pulls/8)); the spectrum analyzer needs
+  `AUDIO_GET_VIS` (0x9B, [PR #9](https://git.alexkorochinskiy.ru/alex/ZIFI32--ESP32-/pulls/9); without it the
+  player works, with no analyzer). Until they are merged, take the build
   from [andykarpov/zx-evo `karabas/esp32-release`](https://github.com/andykarpov/zx-evo/tree/karabas/esp32-release).
   For the Karabas Mini G it is in [karabas-go `firmware/esp32-s3`](https://github.com/andykarpov/karabas-go/tree/master/firmware/esp32-s3).
   The protocol is described in `pentevo/esp32/doc/esp32-audio.md` there.
@@ -69,6 +78,7 @@ firmware version.
 | `←` / `→` | seek 10 s back / forward (not in Ogg; past the end: the next file) |
 | `S` | pause |
 | `+` / `-`, `↑` / `↓` | volume, 2 dB steps (kept for the next track) |
+| `A` | spectrum analyzer and L / R meters on / off (kept for the next track) |
 | `Esc` | back to WC |
 
 When a track has played out, the plugin goes on to the next file of the panel. After the last file
@@ -116,6 +126,14 @@ If the ESP32 is not on Wi-Fi, the plugin joins the network saved by the
 - **AAC, M4A:** the stream line with the average bitrate of the ESP32; the length from it.
 - The elapsed time is counted from the samples the ESP32 has played. **Buf** is how full its
   512 KB input buffer is.
+- **Spectrum analyzer**: 16 bands from 40 Hz to 16 kHz, 6 dB a step from -48 dB, with caps that
+  stay half a second; **L / R** meters, 1 dB a half cell from -46 dB, green / yellow / red, and the
+  peak in dB (held a second). They show the whole sound of the ESP32 (also the tracker and the OPL),
+  taken before the volume: the volume of the player does not change them. The levels come from the
+  ESP32 (`AUDIO_GET_VIS`) once a frame; the bars are drawn with five glyphs put into the font of WC
+  while the window is open (the idea of VGMPLAY.WMF).
+- The window comes up at once; a radio entry shows `Connecting...` while the ESP32 joins the
+  network and opens the stream.
 - A file the ESP32 cannot decode: the error code on the screen, then the next file.
 
 ## Limits

@@ -28,7 +28,13 @@ class EspSim(Sim):
                  seekable=True, busy_polls=2, fmt_found=None, fail=0, late_push=(), late_polls=70000,
                  lost_wend=(), rearm=False, bitrate=0,
                  radio_meta=None, radio_fail=0, connect_frames=10, net=2, wifi=None,
-                 urlfile_cmd=False, url_files=None, fetch_rate=None, readahead=0, pcm_lag=0, **kw):
+                 urlfile_cmd=False, url_files=None, fetch_rate=None, readahead=0, pcm_lag=0,
+                 vis=None, **kw):
+        # AUDIO_GET_VIS (0x9B, the Korochinskiy firmware): None = not there (INV_COMMAND),
+        # else frame -> (16 band levels, peak L, peak R), 0.5 dB steps, 120 = 0 dB
+        self.vis = vis
+        self.vis_polls = []             # the frames of the AUDIO_GET_VIS commands
+        self.vis_seq = 0
         self.esp = esp                  # an ESP answers on the SPI at all
         self.audio = audio              # its firmware has the audio player
         self.rate = rate
@@ -277,6 +283,16 @@ class EspSim(Sim):
             self.cur = [None, bytearray()]
             self.esp_streams.append(self.cur)
             self.put_state()
+            self.status(ST_READY)
+            return
+        if c == 0x9B:                                    # AUDIO_GET_VIS
+            self.vis_polls.append(self.frame)
+            if self.vis is None:
+                self.status(ERR_INV_COMMAND)
+                return
+            bands, pl, pr = self.vis(self.frame)
+            self.vis_seq = (self.vis_seq + 1) & 0xFF
+            self.regs[0x10:0x24] = bytes(list(bands) + [pl, pr, 1, self.vis_seq])
             self.status(ST_READY)
             return
         if c == 0x99:                                    # GET_META

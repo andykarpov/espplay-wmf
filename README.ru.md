@@ -2,6 +2,10 @@
 
 [English](README.md) | Русский
 
+> **Эта ветка (`legacy`) — сборка для штатного Wild Commander 1.09..1.11** (релизы без `i`). Для
+> [Wild Commander Improved](https://github.com/andrewinsidelazarev/Wild-Commander-Improved) 1.11i
+> берите ветку [`master`](https://github.com/andykarpov/espplay-wmf) и её релизы `X.Y.Zi`.
+
 Плагин для [Wild Commander](https://github.com/tslabs/zx-evo/tree/master/pentevo/soft/WC) на TS-Conf
 (ZX Evolution, Karabas Mini G и другие с ESP32-S3 на SPI, ZiFi32). Играет **MP3, WAV, Ogg Vorbis,
 FLAC, AAC и M4A**, плейлисты (**M3U, M3U8, PLS**) и **интернет-радио** из них. Плагин читает файл с

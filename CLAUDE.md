@@ -4,6 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
+Branch `legacy` = this build for the stock WC 1.09..1.11 (versions without `i`); `master` = the
+build for WC Improved 1.11i (FILEX READ_AT, versions `X.Y.Zi`). A fix of the shared parts goes to both.
+
 `ESPPLAY.WMF`: a Wild Commander plugin (plugin system #10, sjasmplus) for TS-Conf with ZiFi32
 (ESP32-S3 on the SPI, ports #77 / #57). It plays MP3 / WAV / Ogg / FLAC / AAC / M4A, play lists and radio on the audio stream player of
 the ESP firmware (`ESP_CMD_AUDIO_*` 0x90..0x9B, tslabs/zx-evo#97 + #98, `pentevo/esp32/doc/esp32-audio.md`;

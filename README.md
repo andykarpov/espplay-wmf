@@ -2,6 +2,10 @@
 
 English | [Русский](README.ru.md)
 
+> **This branch (`legacy`) is the build for the stock Wild Commander 1.09..1.11** (releases without
+> `i`). For [Wild Commander Improved](https://github.com/andrewinsidelazarev/Wild-Commander-Improved)
+> 1.11i take the branch [`master`](https://github.com/andykarpov/espplay-wmf) and its `X.Y.Zi` releases.
+
 A [Wild Commander](https://github.com/tslabs/zx-evo/tree/master/pentevo/soft/WC) plugin for TS-Conf
 (ZX Evolution, Karabas Mini G and others with an ESP32-S3 on the SPI: ZiFi32). It plays **MP3, WAV,
 Ogg Vorbis, FLAC, AAC and M4A**, play lists (**M3U, M3U8, PLS**) and **internet radio** from them.

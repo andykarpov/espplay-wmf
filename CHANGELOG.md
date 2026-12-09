@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0i (2026-12-09)
+
+The first build for Wild Commander Improved 1.11i (branch `master`; the stock WC build 1.3.0 goes on
+in the branch `legacy`). The same sources are in the WC Improved tree, `source/plugins/espplay`.
+
+- The file is read by FILEX READ_AT (API 77) instead of the WC stream: a seek either way is one read
+  at the offset (before: a seek back rewound the stream and skipped sectors from the start). The
+  file WC passed is found by FENTRY by its name, a play list entry by its path; FENTRY does not
+  change the active folder, so the list is found again after an entry in another folder.
+- Needs WC Improved with `FILEX.WMF`. `src/CORE32_FILEX_API.ASM` is copied from WC Improved (MIT).
+- Tests: `test/run.py` (all suites; exit 2 = skipped without ffmpeg or mutagen), `test/gen.py`
+  instead of `gen.sh`; `wcsim.py` models FENTRY + READ_AT and runs on z80 1.0b3.
+
 ## 1.3.0 (2026-12-02)
 
 The analyzer needs the ESP firmware with `AUDIO_GET_VIS` (0x9B, Korochinskiy

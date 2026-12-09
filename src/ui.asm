@@ -716,7 +716,7 @@ labels:
     db Y_BUF,    2 : dw s_l_buf
     db #FF
 
-s_head:     db " ZiFi32 Audio Player v", VERSION, " "
+s_head:     db " ZiFi32 Audio Player v", ESPPLAY_VERSION, " "
 S_HEAD_LEN  equ $ - s_head
 s_line:     ds WIN_W-2, CH_LINE
 s_l_file:   db "File:",0

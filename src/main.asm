@@ -5,7 +5,7 @@
 ;;
 ;; Build: sjasmplus --inc=src src/main.asm  ->  ESPPLAY.WMF
 
-    DEFINE VERSION "1.3.0"
+    DEFINE ESPPLAY_VERSION "1.3.0i"
 
 CPU_CLOCK       equ 2           ; TURBOPL: 0 = 3.5, 1 = 7, 2 = 14 MHz
 SEEK_SEC        equ 10          ; seconds per <- / ->
@@ -15,6 +15,7 @@ VOL_START       equ 8           ; -4 dB
 ERR_FRAMES      equ 100         ; an error of the ESP stays on the screen 2 s
 
     include "wcdefs.asm"
+    include "CORE32_FILEX_API.ASM"         ; from Wild Commander Improved, MIT
 
     OUTPUT "ESPPLAY.WMF"
 
@@ -38,7 +39,7 @@ header:
     db 0                                    ; +160
     dd #FFFFFFFF                            ; +161 any file size
 name_start:
-    db "ZiFi32 Audio Player v", VERSION     ; +165 name, 32 chars
+    db "ZiFi32 Audio Player v", ESPPLAY_VERSION     ; +165 name, 32 chars
     ds 32 - ($ - name_start), ' '
     db #05                                  ; +197 also from F10 and Shift+F3
     ds 6                                    ; +198 F2 / F4 text (unused)
@@ -98,6 +99,12 @@ entry:
     xor a
     ld (de),a
 .named:
+    ld hl,fname                 ; the FENTRY of READ_AT (rd_rewind)
+    ld de,main_ent + 1
+    ld bc,256
+    ldir
+    xor a
+    ld (main_ent),a             ; a file
     call probe
     jr nc,.found
     call diag                   ; say why
@@ -784,8 +791,7 @@ buf_base    ds 4
 buf_len     ds 2
 rd_off      ds 2
 seek_tgt    ds 4
-seek_sec    ds 4
-seek_in     ds 2
+fx_blk      ds FILEX_BLOCK_SIZE     ; FILEX READ_AT (reader.asm)
 esp_ans     ds 1
 paused      ds 1
 eof         ds 1
@@ -919,6 +925,7 @@ f_genre     ds 21
 pe_title    ds FLD_LEN+1
 lstbuf      ds 24
 pe_buf      ds 257              ; FENTRY: flag, path, 0
+main_ent    ds 257              ; FENTRY of the file WC passed: flag 0, its name, 0
     ALIGN 256
 lbuf        ds 256              ; a line of the list (pl_line: at xx00)
 vars_end:

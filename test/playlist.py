@@ -39,8 +39,11 @@ code = s.run()
 t("M3U: the three files one after the other", streams(s) == [wav, mp3, flac], [len(x) for x in streams(s)])
 t("M3U: START with the format of each entry", s.start_fmts == [1, 2, 4], s.start_fmts)
 t("M3U: the list over -> the next file of the panel (2)", code == 2, code)
-uniq = [p for i, p in enumerate(s.fentries) if p not in s.fentries[:i]]
+# the list itself is found by FENTRY too (READ_AT reads the file of the last FENTRY)
+uniq = [p for i, p in enumerate(s.fentries) if p not in s.fentries[:i] and p != b"list.m3u"]
 t("M3U: FENTRY with the paths of the list", uniq == [b"a.wav", b"sub\\b.mp3", b"../c.flac"], s.fentries)
+t("M3U: the list read again by its own FENTRY before each entry",
+  [p for p in s.fentries if p == b"list.m3u"] == [b"list.m3u"] * 4, s.fentries)
 
 # the window of an entry: title of #EXTINF, the position in the list
 s = sim(m3u, byte_rate=176400, keys={60: "esc"})

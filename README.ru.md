@@ -2,6 +2,12 @@
 
 [English](README.md) | Русский
 
+> **Эта ветка (`master`) — сборка для [Wild Commander Improved](https://github.com/andrewinsidelazarev/Wild-Commander-Improved)
+> 1.11i (версии `X.Y.Zi`).** Файл читается через FILEX READ_AT (API 77): перемотка в любую сторону —
+> одно чтение с нужного смещения. Нужен `FILEX.WMF` из WC Improved. Для штатного Wild Commander
+> 1.09..1.11 берите ветку [`legacy`](https://github.com/andykarpov/espplay-wmf/tree/legacy) и её
+> релизы (1.3.0 и дальше, без `i`).
+
 Плагин для [Wild Commander](https://github.com/tslabs/zx-evo/tree/master/pentevo/soft/WC) на TS-Conf
 (ZX Evolution, Karabas Mini G и другие с ESP32-S3 на SPI, ZiFi32). Играет **MP3, WAV, Ogg Vorbis,
 FLAC, AAC и M4A**, плейлисты (**M3U, M3U8, PLS**) и **интернет-радио** из них. Плагин читает файл с
@@ -48,7 +54,7 @@ SD-карты и передаёт его в ESP32 по SPI. ESP32 декодир
   ветке [andykarpov/zx-evo `karabas/esp32-release`](https://github.com/andykarpov/zx-evo/tree/karabas/esp32-release).
   Для Karabas Mini G прошивка есть в [karabas-go `firmware/esp32-s3`](https://github.com/andykarpov/karabas-go/tree/master/firmware/esp32-s3).
   Протокол описан в файле `pentevo/esp32/doc/esp32-audio.md` там же.
-- Wild Commander 1.09 или новее (плагинная система `#10`).
+- Wild Commander Improved 1.11i с `FILEX.WMF` (он стоит в его `[PLUGINS]` по умолчанию).
 
 ## Установка
 
@@ -138,8 +144,8 @@ Enter или Shift+F3 («Play on ESP32») на файле `.mp3`, `.wav`, `.ogg`
 
 ## Ограничения
 
-- Плагин передаёт около 270 КБ/с: WC читает SD-карту секторами по 512 байт, дальше OTIR в SPI на
-  14 МГц. Этого хватает на всё вплоть до FLAC 48 кГц / 24 бит (около 210 КБ/с). FLAC 96 кГц / 24 бит
+- Плагин передаёт около 270 КБ/с (измерено на сборке для штатного WC: секторы по 512 байт, дальше
+  OTIR в SPI на 14 МГц; FILEX READ_AT читает те же секторы). Этого хватает на всё вплоть до FLAC 48 кГц / 24 бит (около 210 КБ/с). FLAC 96 кГц / 24 бит
   (около 295 КБ/с) не успевает, звук прерывается.
 - У Ogg Vorbis нет перемотки и длительности. У M4A нет перемотки, и `moov` должен стоять перед
   `mdat` (`ffmpeg -movflags +faststart`). Длительность AAC — оценка по среднему битрейту.
@@ -155,27 +161,28 @@ Enter или Shift+F3 («Play on ESP32») на файле `.mp3`, `.wav`, `.ogg`
 make            # -> ESPPLAY.WMF
 ```
 
-Если на какой-то версии WC не работает функция `LOADNONE` (`#3D`), соберите
-`sjasmplus --inc=src -DNO_LOADNONE src/main.asm`. Тогда перемотка и пропуск обложек идут через
-обычное чтение, медленнее.
+`src/CORE32_FILEX_API.ASM` — FILEX API из Wild Commander Improved (MIT, Андрей Лазарев), скопирован
+как есть. Те же исходники лежат в дереве WC Improved, `source/plugins/espplay`, но в его сборку
+плагин не входит: плагины под конкретное железо живут в своих репозиториях.
 
 `make test` прогоняет плагин в симуляторе за несколько секунд. Симулятор состоит из двух частей:
 
-- `test/wcsim.py`: Z80 из пакета [z80](https://github.com/kosarev/z80) и WC API (окна, `LOAD512`,
-  `GIPAGPL`, `LOADNONE`, клавиши, счётчик 50 Гц);
+- `test/wcsim.py`: Z80 из пакета [z80](https://github.com/kosarev/z80) и WC API (окна, `FENTRY`,
+  FILEX `READ_AT`, клавиши, счётчик 50 Гц);
 - `test/espsim.py`: ESP32 на SPI, её протокол регистров и модель плеера ZiFi32. Модель держит буфер
   на 512 КБ, который опустошается в темпе потока, регистры состояния и дополнение куска DMA до 4 байт.
 
 Тесты проверяют:
 
 - теги и кодировки;
-- что в ESP32 уходит файл с нужного места, в том числе после перемотки;
+- что в ESP32 уходит файл с нужного места, в том числе после перемотки (перемотка назад — одно
+  чтение READ_AT по смещению, а не чтение с начала);
 - команды, клавиши и коды выхода;
 - громкость;
 - окна ошибки и диагностики;
 - размеры экрана и цвета.
 
-Тестовые файлы делает `test/gen.sh` через `ffmpeg` (libmp3lame, libvorbis, flac). Тестам нужен
+`test/run.py` прогоняет все наборы; тестовые файлы делает `test/gen.py` через `ffmpeg` (libmp3lame, libvorbis, flac). Тестам нужен
 Python с пакетами `z80` и `mutagen`:
 
 ```

@@ -1,8 +1,8 @@
 ;; Play lists: .m3u / .m3u8 (lines, #EXTINF titles) and .pls (FileN= /
 ;; TitleN=). The entries are paths relative to the folder of the list, with
-;; '/' or '\' (".." works: a FAT folder has it), opened by name with
-;; WC's FENTRY + GFILE. The list itself is the file WC passed to the plugin:
-;; GIPAGPL always rewinds to it, so it is read again from its start for
+;; '/' or '\' (".." works: a FAT folder has it), found by name with
+;; WC's FENTRY and read by FILEX READ_AT. The list itself is the file WC
+;; passed to the plugin (main_ent): it is read again from its start for
 ;; every entry (pl_scan), nothing of it is kept but the index.
 ;; Text: UTF-8 if the line is valid UTF-8 (or the file starts with a BOM),
 ;; else CP1251; both to CP866 (the WC font, the FAT long names of WC).
@@ -86,9 +86,8 @@ pl_open:
     jr z,.skip                  ; not found
     ld (file_size),hl
     ld (file_size+2),de
-    WCALL WCF_GFILE
     ld a,1
-    ld (rd_entry),a             ; rewinds: FENTRY + GFILE
+    ld (rd_entry),a             ; READ_AT on it: rd_rewind = its FENTRY
     ld hl,pe_buf + 1
     ld de,fname
     ld bc,256
@@ -113,20 +112,18 @@ pl_open:
     ld (pl_idx),hl
     jr pl_open
 
-;; Rewind the stream of the file played: the file WC passed (GIPAGPL), or
-;; the play list entry (FENTRY + GFILE again: GFILE only once per FENTRY)
+;; Make the file played the one of the last FENTRY again, for READ_AT
+;; (reader.asm): the file WC passed (main_ent, the name it gave), or the play
+;; list entry (pe_buf). FENTRY does not change the active folder, so the
+;; list is found again after an entry in another folder.
 rd_rewind:
+    ld hl,main_ent
     ld a,(rd_entry)
     or a
-    jr nz,.entry
-    ld ix,(panel_ix)
-    WCALL WCF_GIPAGPL
-    ret
-.entry:
+    jr z,.find
     ld hl,pe_buf
+.find:
     WCALL WCF_FENTRY
-    ret z
-    WCALL WCF_GFILE
     ret
 
 ;; Read the list from its start up to entry HL (#FFFF: all of them).
@@ -135,7 +132,7 @@ rd_rewind:
 pl_scan:
     ld (pl_want),hl
     xor a
-    ld (rd_entry),a             ; the stream of the list (GIPAGPL)
+    ld (rd_entry),a             ; READ_AT on the list (main_ent)
     ld (pe_title),a
     ld (pl_hit),a
     ld (pl_bom),a

@@ -1,8 +1,10 @@
 """Minimal Wild Commander simulator for a WC plugin (plugin system #10).
 
 Runs the plugin on the z80 package and emulates the WC API calls it uses:
-the windows and their text, the keys, the file stream (LOAD512 / GIPAGPL /
-LOADNONE), TURBOPL, the 50 Hz frame counter. The ports are a subclass
+the windows and their text, the keys, FENTRY and FILEX READ_AT (Wild
+Commander Improved, API 77: the file of the last FENTRY), the file stream
+(GFILE / LOAD512, the gopher.ini of the radio), TURBOPL, the 50 Hz frame
+counter. The ports are a subclass
 (espsim.py: the ESP32 on the SPI).
 """
 import sys
@@ -14,6 +16,25 @@ HEI = 0x600E
 EXIT_PC = 0x5F00
 FRAME = 280000          # T-states per frame at 14 MHz
 SECTOR_COST = 3000      # T-states per 512-byte sector read (set per test)
+
+
+def ticks_left(m):
+    """ticks_to_stop after a run: the getter of z80 1.0b3 (the version of the
+    Improved tests) reads a misspelt attribute; the field itself is right."""
+    try:
+        return m.ticks_to_stop
+    except AttributeError:
+        from z80 import _machine
+        return _machine._get_u32(m._StateBase__ticks_to_stop)
+
+
+def alt_a(m):
+    """A' (z80 1.0b3 has no alt_a: the high byte of AF')."""
+    try:
+        return m.alt_a
+    except AttributeError:
+        from z80 import _machine
+        return _machine._get_u16(m._Z80State__alt_af) >> 8
 
 
 class Sim:
@@ -30,6 +51,8 @@ class Sim:
         self.streams = {0: folder, 1: folder}   # STREAM: the folder of each stream
         self.stream = None                      # None: the panel's (not cloned)
         self.found = None
+        self.ctx = None                 # FILEX: the file of the last FENTRY
+        self.reads = []                 # READ_AT: (offset, length)
         self.fentries = []              # the paths FENTRY was asked
         self.keys = keys or {}          # frame -> key name or char
         self.pos = 0
@@ -67,6 +90,8 @@ class Sim:
         """(Re)enter the plugin with a file, keeping the memory image."""
         self.data = data
         self.passed = data
+        self.passed_path = "/".join(p for p in (self.folder, name.decode("cp866")) if p).lower()
+        self.ctx = None
         self.pos = 0
         mem = self.m.memory
         mem[0x7000:0x7000 + len(name) + 1] = name + b"\0"
@@ -150,7 +175,7 @@ class Sim:
             yy, xx, n = self.last_span
             for i in range(n):
                 if xx + i < 90:
-                    self.attr[yy][xx + i] = self.m.alt_a
+                    self.attr[yy][xx + i] = alt_a(self.m)
         elif fn == 0x0E:                    # TURBOPL
             if m.b == 0:
                 self.clock = m.c
@@ -190,9 +215,30 @@ class Sim:
             m.hl = dst + n * 512
             m.a = 0x0F if self.pos >= len(self.data) else 0
             cost = n * self.sector_cost
-        elif fn == 0x32:                    # GIPAGPL: the file passed to the plugin
-            self.data = self.passed
-            self.pos = 0
+        elif fn == 0x4D:                    # FILEX: HL = the 32-byte block
+            b = m.hl
+            blk = mem[b:b + 32]
+            assert 0x8000 <= b and b + 32 <= 0xC000, "FILEX block out of #8000..#BFFF"
+            assert blk[0] == 32 and blk[1] == 1, "FILEX block size / version"
+            assert blk[2] == 1, "FILEX op %d: only READ_AT is modelled" % blk[2]
+            assert bytes(blk[30:32]) == b"\0\0", "FILEX reserved not zero"
+            off = int.from_bytes(blk[4:8], "little")
+            buf = blk[8] | blk[9] << 8
+            n = blk[10] | blk[11] << 8
+            assert 0x8000 <= buf and buf + n <= 0xC000, "READ_AT buffer out of #8000..#BFFF"
+            assert not (buf < b + 32 and b < buf + n), "READ_AT buffer over the block"
+            if self.ctx is None:
+                status, got = 0x15, b""     # NO_CONTEXT
+            else:
+                got = self.ctx[off:off + n]
+                status = 0 if len(got) == n else 1
+            mem[buf:buf + len(got)] = got
+            mem[b + 24:b + 28] = len(got).to_bytes(4, "little")
+            mem[b + 28] = status
+            self.reads.append((off, n))
+            m.a = status
+            self.setz(status == 0)
+            cost = 500 + ((len(got) + 511) // 512) * self.sector_cost
         elif fn == 0x3B:                    # FENTRY: HL = flag, path, 0
             a = m.hl + 1
             raw = bytes(mem[a:a + 256]).split(b"\0")[0]
@@ -207,7 +253,8 @@ class Sim:
                 else:
                     parts.append(p)
             path = "/".join(parts).lower()
-            self.found = self.files.get(path)
+            self.found = self.passed if path == self.passed_path else self.files.get(path)
+            self.ctx = self.found
             if self.found is None:
                 self.setz(True)
             else:
@@ -237,10 +284,6 @@ class Sim:
             self.data = self.found
             self.found = None
             self.pos = 0
-        elif fn == 0x3D:                    # LOADNONE
-            assert not self.no_loadnone
-            self.pos += m.b * 512
-            cost = m.b * 50
         else:
             raise RuntimeError("unexpected WC call %02X" % fn)
         # WC clobbers these
@@ -275,7 +318,7 @@ class Sim:
             m.ticks_to_stop = budget
             ev = m.run()
             if ev & m._BREAKPOINT_HIT:
-                left = m.ticks_to_stop
+                left = ticks_left(m)
                 if m.pc == EXIT_PC:
                     return m.a
                 cost = self.api()

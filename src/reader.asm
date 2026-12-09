@@ -1,9 +1,11 @@
-;; Buffered reader over the WC file stream.
+;; Buffered reader over FILEX READ_AT (API 77 of Wild Commander Improved).
 ;;
-;; WC streams the file by 512-byte sectors (LOAD512), can rewind it (GIPAGPL)
-;; and skip sectors (LOADNONE). The buffer BUF holds the bytes
-;; [buf_base, buf_base + buf_len) of the file, rd_off is the next byte in it.
-;; file_pos is where the WC stream stands (always a multiple of 512).
+;; READ_AT reads any offset of the file of the last FENTRY, so a seek either
+;; way is one call (the stock WC build of espplay-wmf skips sectors of the
+;; WC stream and rewinds it to go back). rd_rewind (playlist.asm) makes the
+;; file played the one of the last FENTRY again. The buffer BUF holds the
+;; bytes [buf_base, buf_base + buf_len) of the file, rd_off is the next byte
+;; in it; file_pos is the offset the next READ_AT starts at.
 
 BUF_SECT        equ 4           ; small reads keep the FIFO topped up on a slow card
 BUFSZ           equ BUF_SECT*512
@@ -18,7 +20,7 @@ rd_init:
     ret
 
 ;; Read the next chunk at file_pos into BUF.
-;; OUT: NZ = data loaded, Z = end of file (buf_len = 0)
+;; OUT: NZ = data loaded, Z = end of file or a refused read (buf_len = 0)
 rd_refill:
     ld hl,(file_pos) : ld (buf_base),hl
     ld hl,(file_pos+2) : ld (buf_base+2),hl
@@ -30,37 +32,48 @@ rd_refill:
     ld hl,(file_size+2) : ld bc,(file_pos+2) : sbc hl,bc
     jr c,.eof
     ld a,h : or l
-    jr nz,.full
+    ld hl,BUFSZ
+    jr nz,.len
     ld a,d : or e
     jr z,.eof
-    ex de,hl
+    ex de,hl                    ; HL = what is left, < 64 KB
     ld bc,BUFSZ
     or a
     sbc hl,bc
     add hl,bc
-    jr nc,.full
-    ld (buf_len),hl             ; the tail of the file, < BUFSZ
-    ld bc,511
-    add hl,bc
-    ld a,h
-    srl a                       ; sectors = (len + 511) / 512
-    jr .load
-.full:
+    jr c,.len
     ld hl,BUFSZ
+.len:
+    ; the block: zeros, then the fields of READ_AT
+    push hl
+    ld hl,fx_blk
+    ld de,fx_blk+1
+    ld bc,FILEX_BLOCK_SIZE-1
+    ld (hl),0
+    ldir
+    pop hl
+    ld (fx_blk+FILEX_P_LENGTH),hl
+    ld a,FILEX_BLOCK_SIZE : ld (fx_blk+FILEX_P_SIZE),a
+    ld a,FILEX_API_VERSION : ld (fx_blk+FILEX_P_VERSION),a
+    ld a,FILEX_OP_READ_AT : ld (fx_blk+FILEX_P_OPERATION),a
+    ld hl,(file_pos) : ld (fx_blk+FILEX_P_OFFSET),hl
+    ld hl,(file_pos+2) : ld (fx_blk+FILEX_P_OFFSET+2),hl
+    ld hl,BUF : ld (fx_blk+FILEX_P_BUFFER),hl
+    ld hl,fx_blk
+    WCALL WCF_FILEX
+    ld a,(fx_blk+FILEX_P_STATUS)
+    or a
+    jr z,.got
+    cp FILEX_STATUS_EOF         ; the prefix up to the end is still data
+    jr nz,.eof
+.got:
+    ld hl,(fx_blk+FILEX_P_RESULT_COUNT)
+    ld a,h : or l
+    jr z,.eof
     ld (buf_len),hl
-    ld a,BUF_SECT
-.load:
-    ld b,a
-    push bc
-    ld ix,(panel_ix)
-    ld hl,BUF
-    WCALL WCF_LOAD512
-    pop bc
-    ld a,b                      ; file_pos += sectors * 512
-    add a,a
+    ex de,hl                    ; file_pos += what came
     ld hl,(file_pos)
-    add a,h
-    ld h,a
+    add hl,de
     ld (file_pos),hl
     jr nc,.done
     ld hl,(file_pos+2)
@@ -134,91 +147,6 @@ rd_seek:
     ld (rd_off),de
     ret
 .far:
-    ld hl,(seek_tgt)
-    ld a,h
-    and 1
-    ld h,a
-    ld (seek_in),hl             ; offset inside the sector
-    ld hl,(seek_tgt)
-    ld a,h
-    and #FE
-    ld h,a
-    ld l,0
-    ld (seek_sec),hl
-    ld de,(seek_tgt+2)
-    ld (seek_sec+2),de
-    ; behind the stream? rewind
-    ld bc,(file_pos) : or a : sbc hl,bc
-    ex de,hl
-    ld bc,(file_pos+2) : sbc hl,bc
-    jr nc,.fwd
-    call rd_rewind
-    ld hl,0
-    ld (file_pos),hl
-    ld (file_pos+2),hl
-.fwd:
-    ; HL = (seek_sec - file_pos) / 512, files up to 32 MB
-    ld hl,(seek_sec) : ld bc,(file_pos) : or a : sbc hl,bc : ex de,hl
-    ld hl,(seek_sec+2) : ld bc,(file_pos+2) : sbc hl,bc
-    srl h : rr l : rr d
-    ld h,l
-    ld l,d
-.skip:
-    ld a,h
-    or a
-    jr nz,.big
-    ld a,l
-    or a
-    jr z,.done
-    ld b,a
-    ld hl,0
-    jr .do
-.big:
-    ld b,255
-    ld de,-255
-    add hl,de
-.do:
-    push hl
-    call rd_skip_sectors
-    pop hl
-    jr .skip
-.done:
-    ld hl,(seek_sec) : ld (file_pos),hl
-    ld hl,(seek_sec+2) : ld (file_pos+2),hl
-    call rd_refill
-    ld hl,(buf_len)
-    ld de,(seek_in)
-    or a
-    sbc hl,de
-    jr nc,.in
-    ld de,(buf_len)
-.in:
-    ld (rd_off),de
-    ret
-
-;; B = sectors to skip in the WC stream
-rd_skip_sectors:
-    IFNDEF NO_LOADNONE
-    ld ix,(panel_ix)
-    WCALL WCF_LOADNONE
-    ELSE
-    ; fallback: read them into the buffer
-.loop:
-    ld a,b
-    cp BUF_SECT
-    jr c,.last
-    ld a,BUF_SECT
-.last:
-    ld c,a
-    push bc
-    ld b,c
-    ld ix,(panel_ix)
-    ld hl,BUF
-    WCALL WCF_LOAD512
-    pop bc
-    ld a,b
-    sub c
-    ld b,a
-    jr nz,.loop
-    ENDIF
-    ret
+    ld hl,(seek_tgt) : ld (file_pos),hl
+    ld hl,(seek_tgt+2) : ld (file_pos+2),hl
+    jp rd_refill

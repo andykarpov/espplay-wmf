@@ -1,4 +1,4 @@
-# ESPPLAY.WMF: Wild Commander plugin, the player of the ESP32 of TS-Conf (ZiFi32)
+# ESPPLAY.WMF: Wild Commander Improved plugin, the player of the ESP32 of TS-Conf (ZiFi32)
 SRC=$(wildcard src/*.asm)
 BINARY=ESPPLAY.WMF
 SJASM?=sjasmplus
@@ -10,12 +10,9 @@ all: $(BINARY)
 $(BINARY): $(SRC)
 	$(SJASM) --nologo --msg=war --inc=src src/main.asm
 
+# test/run.py: the sound files (gen.py, ffmpeg), then every suite; exit 2 = skipped
 test: $(BINARY)
-	test/gen.sh
-	cd test && $(PYTHON) tags.py ../$(BINARY)
-	cd test && $(PYTHON) player.py ../$(BINARY)
-	cd test && $(PYTHON) playlist.py ../$(BINARY)
-	cd test && $(PYTHON) vis.py ../$(BINARY)
+	$(PYTHON) -B test/run.py
 
 clean:
 	rm -f $(BINARY)

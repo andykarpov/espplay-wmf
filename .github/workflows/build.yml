@@ -37,6 +37,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="${GITHUB_REF_NAME#v}"
-          grep -q "DEFINE VERSION \"$v\"" src/main.asm
+          grep -q "DEFINE ESPPLAY_VERSION \"$v\"" src/main.asm
           awk -v v="$v" '$0 ~ "^## " v " " {p = 1; next} /^## / {p = 0} p' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" ESPPLAY.WMF --title "ESPPLAY.WMF $v" --notes-file notes.md

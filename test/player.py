@@ -213,6 +213,11 @@ t("seek: one AUDIO_FLUSH per key", s.cmds.count(0x93) == 4, s.cmds.count(0x93))
 o, d = s.esp_streams[-1]
 t("seek: after FLUSH the file from its offset", o is not None and bytes(d) == cbr[o:o + len(d)] and len(d) > 0, o)
 t("seek: offset ~21 s", abs(o - 16000 * 21) < 16000 * 2, o / 16000)
+# READ_AT: the seek back is one read at the new offset, the file is not read
+# again from its start (the stock WC build rewinds and skips sectors)
+back = [i for i in range(1, len(s.reads)) if s.reads[i][0] < s.reads[i - 1][0]]
+t("seek back: READ_AT at the offset, not from the start",
+  len(back) >= 1 and all(s.reads[i][0] > 16000 * 10 for i in back), [s.reads[i] for i in back])
 s = mp3(keys={60: "left", 100: "esc"})
 s.run()
 t("seek back at the start: the first frame", s.esp_streams[-1][0] == 0, s.esp_streams[-1][0])

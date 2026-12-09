@@ -2,6 +2,12 @@
 
 English | [Русский](README.ru.md)
 
+> **This branch (`master`) is the build for [Wild Commander Improved](https://github.com/andrewinsidelazarev/Wild-Commander-Improved)
+> 1.11i (versions `X.Y.Zi`).** The file is read by FILEX READ_AT (API 77): a seek either way is one
+> read at the offset. It needs `FILEX.WMF` of WC Improved. For the stock Wild Commander 1.09..1.11 take
+> the branch [`legacy`](https://github.com/andykarpov/espplay-wmf/tree/legacy) and its releases
+> (1.3.0 and later without `i`).
+
 A [Wild Commander](https://github.com/tslabs/zx-evo/tree/master/pentevo/soft/WC) plugin for TS-Conf
 (ZX Evolution, Karabas Mini G and others with an ESP32-S3 on the SPI: ZiFi32). It plays **MP3, WAV,
 Ogg Vorbis, FLAC, AAC and M4A**, play lists (**M3U, M3U8, PLS**) and **internet radio** from them.
@@ -48,7 +54,7 @@ the OPL of ZiFi32.
   from [andykarpov/zx-evo `karabas/esp32-release`](https://github.com/andykarpov/zx-evo/tree/karabas/esp32-release).
   For the Karabas Mini G it is in [karabas-go `firmware/esp32-s3`](https://github.com/andykarpov/karabas-go/tree/master/firmware/esp32-s3).
   The protocol is described in `pentevo/esp32/doc/esp32-audio.md` there.
-- Wild Commander 1.09 or newer (plugin system `#10`).
+- Wild Commander Improved 1.11i with `FILEX.WMF` (it is in its `[PLUGINS]` by default).
 
 ## Install
 
@@ -138,8 +144,8 @@ If the ESP32 is not on Wi-Fi, the plugin joins the network saved by the
 
 ## Limits
 
-- The plugin sends about 270 KB/s: WC reads the SD card by 512-byte sectors, then OTIR to the SPI at
-  14 MHz. This covers everything up to FLAC 48 kHz / 24 bit (about 210 KB/s). FLAC 96 kHz / 24 bit
+- The plugin sends about 270 KB/s (measured with the stock WC build: 512-byte sectors, then OTIR to
+  the SPI at 14 MHz; FILEX READ_AT reads the same sectors). This covers everything up to FLAC 48 kHz / 24 bit (about 210 KB/s). FLAC 96 kHz / 24 bit
   (about 295 KB/s) runs out of data.
 - Ogg Vorbis: no seek, no length. M4A: no seek; the file must have its `moov` before `mdat`
   (`ffmpeg -movflags +faststart`). AAC length is an estimate from the average bitrate.
@@ -155,14 +161,14 @@ If the ESP32 is not on Wi-Fi, the plugin joins the network saved by the
 make            # -> ESPPLAY.WMF
 ```
 
-If `LOADNONE` (`#3D`) does not work on some WC version, build
-`sjasmplus --inc=src -DNO_LOADNONE src/main.asm`. Seeking and skipping cover pictures then go
-through plain reads, which is slower.
+`src/CORE32_FILEX_API.ASM` is the FILEX API of Wild Commander Improved (MIT, Andrew Lazarev),
+copied as it is. The same sources are in the WC Improved tree, `source/plugins/espplay`, but the
+plugin is not part of it (hardware-specific plugins live in their own repositories).
 
 `make test` runs the plugin in a simulator, in a few seconds:
 
 - `test/wcsim.py`: the Z80 of the [z80](https://github.com/kosarev/z80) package and the WC API
-  (windows, `LOAD512`, `GIPAGPL`, `LOADNONE`, keys, the 50 Hz counter);
+  (windows, `FENTRY`, FILEX `READ_AT`, keys, the 50 Hz counter);
 - `test/espsim.py`: the ESP32 on the SPI, with its register protocol and a model of the player of
   ZiFi32 (the 512 KB buffer drained at the rate of the stream, the state registers, the 4-byte
   padding of the DMA).
@@ -170,13 +176,14 @@ through plain reads, which is slower.
 The tests check:
 
 - tags and encodings;
-- that the data reaching the ESP32 is the file from the right offset, after a seek too;
+- that the data reaching the ESP32 is the file from the right offset, after a seek too (a seek back
+  is one READ_AT at the offset, not a read from the start);
 - the commands, keys and exit codes;
 - the volume;
 - the error and diagnostic windows;
 - the screen sizes and the colours.
 
-The test files are made by `test/gen.sh` with `ffmpeg` (libmp3lame, libvorbis, flac). The tests need
+`test/run.py` runs all the suites; the test files are made by `test/gen.py` with `ffmpeg` (libmp3lame, libvorbis, flac). The tests need
 Python with the `z80` and `mutagen` packages:
 
 ```

@@ -10,7 +10,8 @@ English | [Русский](README.ru.md)
 
 A [Wild Commander](https://github.com/tslabs/zx-evo/tree/master/pentevo/soft/WC) plugin for TS-Conf
 (ZX Evolution, Karabas Mini G and others with an ESP32-S3 on the SPI: ZiFi32). It plays **MP3, WAV,
-Ogg Vorbis, FLAC, AAC and M4A**, play lists (**M3U, M3U8, PLS**) and **internet radio** from them.
+Ogg Vorbis, FLAC, AAC and M4A**, play lists (**M3U, M3U8, PLS**) and **internet radio** from them,
+and **modules: XM, XMZ, S3M, MOD** on the tracker of the ESP32 (as XMPLAY.WMF of Alex Korochinskiy).
 The plugin reads the file from the SD card and pushes it to the ESP32 over the SPI. The ESP32 decodes it and plays it through its sound output, together with the tracker and
 the OPL of ZiFi32.
 
@@ -54,6 +55,9 @@ the OPL of ZiFi32.
   from [andykarpov/zx-evo `karabas/esp32-release`](https://github.com/andykarpov/zx-evo/tree/karabas/esp32-release).
   For the Karabas Mini G it is in [karabas-go `firmware/esp32-s3`](https://github.com/andykarpov/karabas-go/tree/master/firmware/esp32-s3).
   The protocol is described in `pentevo/esp32/doc/esp32-audio.md` there.
+- Modules need the stream loaders of the tracker (`XM_STREAM_LOAD` 0xAB, `MOD_STREAM_LOAD` 0xAC,
+  `S3M_STREAM_LOAD` 0xAD) of the Korochinskiy firmware 2026.12.08 or newer (karabas-go
+  `firmware/esp32-s3` of 2026-12-08); XMZ is unpacked by its `UNZIP`.
 - Wild Commander Improved 1.11i with `FILEX.WMF` (it is in its `[PLUGINS]` by default).
 
 ## Install
@@ -70,7 +74,8 @@ the OPL of ZiFi32.
    ```
 
 Enter or Shift+F3 ("Play on ESP32") on a `.mp3`, `.wav`, `.ogg`, `.flac`, `.aac`, `.m4a`, `.m3u`,
-`.m3u8` or `.pls` file plays it.
+`.m3u8`, `.pls`, `.xm`, `.xmz`, `.s3m` or `.mod` file plays it. With ESPPLAY in the list, XMPLAY.WMF
+is not needed; put ESPPLAY before it and before GSPLAYER (which also takes `.mod`).
 If there is no ESP32, or its firmware has no player, a window says so. After a key, Enter opens the
 Shift+Enter menu of WC. The plugin's item in the F10 menu shows what the ESP32 answers and its
 firmware version.
@@ -89,6 +94,10 @@ firmware version.
 
 When a track has played out, the plugin goes on to the next file of the panel. After the last file
 it returns to WC.
+
+A module plays one pass of its song. The tracker of the ESP32 has no seek and no volume for the
+host: `←` / `→` and the volume keys do nothing there; `S` stops the player and starts it again
+where it stopped.
 
 ## Play lists
 
@@ -138,6 +147,12 @@ If the ESP32 is not on Wi-Fi, the plugin joins the network saved by the
   taken before the volume: the volume of the player does not change them. The levels come from the
   ESP32 (`AUDIO_GET_VIS`) once a frame; the bars are drawn with five glyphs put into the font of WC
   while the window is open (the idea of VGMPLAY.WMF).
+- **Modules:** the name of the song, the tracker that saved it (XM: from the file; S3M: Scream
+  Tracker x.yy, Impulse Tracker, OpenMPT ...; MOD: its signature, `M.K.`, `8CHN` ...), channels,
+  instruments, patterns from the header (XMZ is packed: none of them); then the position in the
+  order list, the pattern, the row, BPM / speed, the time and the length of the song as the ESP32
+  measured it. **Load** is the part of the file sent while the ESP32 builds the module (up to 5 s
+  more after the last part: it measures the song).
 - The window comes up at once; a radio entry shows `Connecting...` while the ESP32 joins the
   network and opens the stream.
 - A file the ESP32 cannot decode: the error code on the screen, then the next file.

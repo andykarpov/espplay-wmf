@@ -1,6 +1,6 @@
 """All the ESPPLAY tests: the sound files (gen.py), then tags, player, play
 lists and the analyzer, each a run of ESPPLAY.WMF on the Z80 against
-the models of WC (wcsim.py) and of the ESP32 (espsim.py).
+the models of WC (wcsim.py) and of the ESP32 (espsim.py); modules (tracker).
 
 Exit code: 0 passed, 1 failed, 2 skipped (no ffmpeg or no mutagen)."""
 import os
@@ -24,7 +24,7 @@ def main():
     if r.returncode:
         return 1
     failed = []
-    for name in ("tags", "player", "playlist", "vis"):
+    for name in ("tags", "player", "playlist", "vis", "tracker"):
         r = subprocess.run([sys.executable, "-B", name + ".py", WMF], cwd=HERE,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         bad = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]

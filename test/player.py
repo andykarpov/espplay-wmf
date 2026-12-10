@@ -41,7 +41,10 @@ def mp3(data=cbr, **kw):
 
 # -- header
 t("header: format #10", WMF[32] == 0x10, WMF[32])
-t("header: extensions MP3 WAV OGG FLA AAC M4A M3U PLS", WMF[64:89] == b"MP3WAVOGGFLAAACM4AM3UPLS\0", WMF[64:89])
+t("header: extensions MP3 WAV OGG FLA AAC M4A M3U PLS XM XMZ S3M MOD",
+  WMF[64:101] == b"MP3WAVOGGFLAAACM4AM3UPLSXM XMZS3MMOD\0", WMF[64:101])
+t("header: two pages, page 1 loaded after page 0", WMF[34] == 2 and WMF[36] == 0 and WMF[38] == 1 and
+  512 * (1 + WMF[37] + WMF[39]) == len(WMF), (WMF[34:40].hex(), len(WMF)))
 t("header: also from F10 and Shift+F3 (+197 = #05)", WMF[197] == 0x05, WMF[197])
 t("header: Shift+F3 text", WMF[204:228] == b"Play on ESP32".ljust(24), WMF[204:228])
 

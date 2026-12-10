@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0i (2026-12-10)
+
+- Modules: **XM, XMZ, S3M, MOD** on the tracker of the ESP32 (the work of XMPLAY.WMF of Alex
+  Korochinskiy moved into ESPPLAY; the spectrum analyzer and the L / R meters now show modules too).
+  XM / S3M / MOD go by the stream loaders of the firmware 2026.12.08 (the ESP asks for part after
+  part and builds the module as it reads, no copy of the file in its memory); XMZ as an object,
+  unpacked by the ESP, then TRACK_INIT. One pass of the song, then the next file; `S` pauses
+  (TRACK_STOP / TRACK_PLAY); no seek and no volume (the tracker has none for the host). The window
+  of a module: name, tracker, channels / instruments / patterns from the header; position, pattern,
+  row, BPM / speed, time and length from TRACK_GET_INFO; Load while the file goes to the ESP.
+- The plugin has two pages now: the module code is kept in page 1 and copied over the ID3 / MPEG
+  code (which a module does not need) before a module; that code is put back before the next file.
+- Tests: `test/tracker.py`, a model of the tracker in `espsim.py`, `wcsim.py` loads the blocks of
+  the header and models MNGC_PL (and #C000 given back to WC at every other call).
+
 ## 1.3.0i (2026-12-09)
 
 The first build for Wild Commander Improved 1.11i (branch `master`; the stock WC build 1.3.0 goes on

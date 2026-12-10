@@ -8,6 +8,7 @@ WC_API          equ #6006
 WC_TMN          equ #6009       ; word, incremented on every INT (50 Hz)
 WC_HEI          equ #600E       ; text screen height: 25 / 30 / 36
 
+WCF_MNGCPL      equ #00         ; A' = a page of the plugin: at #C000 until the next call
 WCF_PRWOW       equ #01         ; IX = window: draw it
 WCF_RRESB       equ #02         ; IX = window: erase it, restore what was under it
 WCF_PRSRW       equ #03         ; IX = window, HL = text, D = y, E = x, BC = length

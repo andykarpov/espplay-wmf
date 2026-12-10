@@ -79,8 +79,24 @@ class Sim:
         mem = bytearray(0x10000)
         # WC loads only the code blocks: the rest of the page holds old data
         mem[0x8000:0xC000] = bytes(rnd.getrandbits(8) for _ in range(0x4000))
-        code = wmf[512:]
-        mem[0x8000:0x8000 + len(code)] = code
+        # the blocks of the header (+36): [page, sectors] in the order of the file;
+        # page 0 at #8000, the others are pages of the plugin, at #C000 by MNGC_PL
+        self.banks = {}
+        off = 512
+        for i in range(6):
+            pg, n = wmf[36 + 2 * i], wmf[37 + 2 * i]
+            if not n:
+                break
+            blk = wmf[off:off + n * 512]
+            off += n * 512
+            if pg == 0:
+                mem[0x8000:0x8000 + len(blk)] = blk
+            else:
+                bank = bytearray(rnd.getrandbits(8) for _ in range(0x4000))
+                bank[:len(blk)] = blk
+                self.banks[pg] = bank
+        assert off == len(wmf), "the blocks of the header do not cover the file"
+        self.c000 = "wc"                    # what is at #C000: "wc" or a page of the plugin
         mem[HEI] = hei
         self.m.set_memory_block(0, mem)
         self.wmf = wmf
@@ -153,6 +169,13 @@ class Sim:
         self.calls[fn] = self.calls.get(fn, 0) + 1
         mem = m.memory
         cost = 200
+        if fn == 0x00:                      # MNGC_PL: A' = a page of the plugin at #C000
+            p = alt_a(self.m)
+            assert p in self.banks, "MNGC_PL of page %d: the plugin has no such page" % p
+            self.map_c000(p)
+            m.pc = self.pop()
+            return 100
+        self.map_c000("wc")                 # every other call: WC's page at #C000 again
         if fn == 0x01:                      # PRWOW
             self.prwow_frame = self.frame
             x, y, w, h = self.win_xy(m.ix)
@@ -294,6 +317,19 @@ class Sim:
         m.ix = 0x1234
         m.pc = self.pop()
         return cost
+
+    def map_c000(self, what):
+        if what == self.c000:
+            return
+        mem = self.m.memory
+        cur = bytes(mem[0xC000:0x10000])
+        if self.c000 == "wc":
+            self.wc_c000 = cur
+        else:
+            self.banks[self.c000][:] = cur
+        new = self.wc_c000 if what == "wc" else self.banks[what]
+        self.m.set_memory_block(0xC000, bytes(new))
+        self.c000 = what
 
     # -- run ----------------------------------------------------------------
     def new_frame(self):

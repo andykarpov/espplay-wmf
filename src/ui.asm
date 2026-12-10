@@ -122,7 +122,13 @@ prn_bar:
     ld a,CLR_BAR
     jr prn
 
+;; The window, its title and lines (and its labels: ui_labels)
 ui_draw_all:
+    call ui_frame
+    ld hl,labels
+    call ui_labels
+    jr ui_fill
+ui_frame:
     ld ix,wnd
     WCALL WCF_PRWOW
     ld hl,s_head
@@ -145,12 +151,13 @@ ui_draw_all:
     pop bc
     inc hl
     djnz .sep
-    ; labels
-    ld hl,labels
+    ret
+;; HL = a table of labels: y, x, text address; #FF at the end
+ui_labels:
 .lab:
     ld a,(hl)
     cp #FF
-    jr z,.vals
+    ret z
     ld d,a
     inc hl
     ld e,(hl)
@@ -166,7 +173,6 @@ ui_draw_all:
     call prn_z
     pop hl
     jr .lab
-.vals:
 ;; The values again (after the stream started), the window as it is
 ui_fill:
     ld hl,fname

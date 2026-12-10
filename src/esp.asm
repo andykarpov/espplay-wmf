@@ -831,34 +831,27 @@ esp_send:
     call esp_wr32
     ld a,(esp_xcmd)
     call esp_cmd
-    ; M2S may come late (the receiver task of the ESP was seen to arm its DMA
-    ; after more than one esp_wait, ~0.6 s): wait up to M2S_WAITS of them
-    ld b,M2S_WAITS
-.m2s:
-    push bc
-    ld c,0
-    call esp_wait
-    pop bc
-    jr nc,.got
-    djnz .m2s
-    scf
-.got:
+    call esp_m2s
     pop de
     pop hl
     ; no M2S in time: the ESP may arm its DMA a moment later and then wait for
     ; this data for ever (a new PUSH can not get M2S again): send it anyway
     jr c,.blind
     cp E_ST_M2S
-    jr nz,.fail                 ; refused (INV_STATE, INV_SIZE ...)
+    jp nz,esp_xfail             ; refused (INV_STATE, INV_SIZE ...)
     ld a,WEND_TRIES
-    jr .tries
+    jr esp_xfer
 .blind:
     ; sent without M2S: an M2S after the W_END may be of a PUSH queued behind
     ; (the next one), not this one: no second W_END
     ld a,1
-.tries:
+;; The data of a command the ESP took with M2S: HL = data, DE = bytes, the
+;; low byte of esp_tmp4 = DE (the padding to 4), A = W_ENDs to try; then the
+;; status READY. esp_long: more esp_waits while the ESP is busy after the
+;; W_END (the last part of a module: its length measured, up to 5 s).
+;; OUT: CF = 1 if it did not end READY
+esp_xfer:
     ld (esp_wtry),a
-.send:
     push de
     call esp_cs_on
     ld a,SPI_WR_DATA : out (SPI_DATA),a
@@ -907,6 +900,7 @@ esp_send:
     ld a,SPI_W_END : out (SPI_DATA),a
     in a,(SPI_DATA)
     call esp_cs_off
+.wait:
     ld c,1                      ; M2S counts as busy until the W_END is taken
     call esp_wait
     jr nc,.ended
@@ -917,25 +911,49 @@ esp_send:
     call esp_rd8
 .lostw:
     cp E_ST_M2S
-    jr nz,.fail
+    jr z,.again
+    cp E_ST_BUSY + 1
+    jr nc,esp_xfail             ; READY or an error came after all: not a wait
+    ld hl,esp_long              ; IDLE / BUSY: wait on if the caller allows it
+    ld a,(hl)
+    or a
+    jr z,esp_xfail
+    dec (hl)
+    jr .wait
+.again:
     ld hl,esp_wtry
     dec (hl)
     jr nz,.wend
-    jr .fail
+    jr esp_xfail
 .ended:
     push af
     call esp_rd_state
     pop af
     cp E_ST_READY
-    jr nz,.fail
+    jr nz,esp_xfail
     or a
     ret
-.fail:
+esp_xfail:
     IFDEF FAULT
     xor a
     ld (fault_on),a
     ENDIF
     call esp_rd_state
+    scf
+    ret
+
+;; After a command that sends data: wait for M2S. It may come late (the
+;; receiver task of the ESP was seen to arm its DMA after more than one
+;; esp_wait, ~0.6 s): up to M2S_WAITS of them. OUT: A = status, CF = 1 timeout
+esp_m2s:
+    ld b,M2S_WAITS
+.m2s:
+    push bc
+    ld c,0
+    call esp_wait
+    pop bc
+    ret nc
+    djnz .m2s
     scf
     ret
 
@@ -1450,4 +1468,4 @@ s_e_ok:     db "Audio player of ZiFi32 found",0
 s_e_old:    db "No audio player in this ZiFi32: update the ESP32",0
 s_e_none:   db "No answer: no ESP32 on the SPI of the core",0
 s_e_odd:    db "Unexpected answer: the ESP32 is busy or hangs",0
-s_e_use:    db "Enter on .mp3 .wav .ogg .flac .aac .m4a plays it",0
+s_e_use:    db "Enter plays .mp3 .ogg .flac .wav .aac .xm .s3m .mod",0

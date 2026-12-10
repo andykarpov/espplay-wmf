@@ -6,8 +6,19 @@ pentevo/esp32/src/main/audio_stream.cpp (tslabs/zx-evo): a 512 KB input ring tha
 at the byte rate of the stream, the state block of AUDIO_GET_STATE. With urlfile_cmd: AUDIO_URL_FILE
 (0x9A, the Korochinskiy firmware PR #8): a file of url_files read with HTTP ranges (seek by FLUSH,
 ENDED at its end), a URL not in url_files a stream without a length.
+
+The tracker (tracker.cpp of the Korochinskiy firmware 2026.12.08): the stream
+loaders of XM / MOD / S3M (0xAB / 0xAC / 0xAD: the first part with DATA_OFFSET
+= the file size, then 0; the ESP answers M2S with the offset and size of the
+part it takes, READY after it, the handle after the last one, BUSY while the
+song is measured; 0xAD jumps to another offset after the first part, as the
+parser of the firmware follows the parapointers), objects (MAKE / WRITE_OBJECT,
+UNZIP of XMZ, TRACK_INIT of XM / MOD / S3M; handles from 0, the lowest free),
+TRACK_SET_PARAMS (one pass), PLAY / STOP (the position kept), GET_INFO,
+KILL_OBJECTS, BREAK. The module plays 882 samples a frame.
 """
 import struct
+import zlib
 
 from wcsim import Sim
 
@@ -29,11 +40,27 @@ class EspSim(Sim):
                  lost_wend=(), rearm=False, bitrate=0,
                  radio_meta=None, radio_fail=0, connect_frames=10, net=2, wifi=None,
                  urlfile_cmd=False, url_files=None, fetch_rate=None, readahead=0, pcm_lag=0,
-                 vis=None, **kw):
+                 vis=None, track_total=44100 * 20, measure_polls=50, track_fail=None, **kw):
         # AUDIO_GET_VIS (0x9B, the Korochinskiy firmware): None = not there (INV_COMMAND),
         # else frame -> (16 band levels, peak L, peak R), 0.5 dB steps, 120 = 0 dB
         self.vis = vis
         self.vis_polls = []             # the frames of the AUDIO_GET_VIS commands
+        # the tracker: the samples of one pass of a module, status reads BUSY while
+        # the song is measured after the last part, (part number, error) refused
+        self.track_total = track_total
+        self.measure_polls = measure_polls
+        self.track_fail = track_fail
+        self.objs = {}                  # handle -> dict(type, data)
+        self.init_types = []            # object types TRACK_INIT made a module of
+        self.first_h = 0                # find_avail_handle: the lowest free, from 0
+        self.tstream = None             # the stream load going on
+        self.tparts = []                # (command, offset, size) of every stream part
+        self.track = None               # handle of the module loaded / playing
+        self.t_play = False
+        self.t_samples = 0
+        self.t_maxloop = 0
+        self.t_cmds = []                # the tracker commands in order
+        self.modules = []               # the bytes of every module built
         self.vis_seq = 0
         self.esp = esp                  # an ESP answers on the SPI at all
         self.audio = audio              # its firmware has the audio player
@@ -376,6 +403,9 @@ class EspSim(Sim):
             self.ring = 0
         elif c == 0x97:                                  # GET_STATE
             pass
+        elif 0xA0 <= c <= 0xAD or c in (0xE0, 0xE1, 0xE4, 0xEF, 0xF2):
+            self.tracker(c)
+            return
         elif c == 0x02:                                  # GET_VER
             self.regs[2] = 1
             self.regs[3:5] = b"\x0a\x00"
@@ -386,12 +416,166 @@ class EspSim(Sim):
         self.put_state()
         self.status(ST_READY)
 
+    # -- the tracker ----------------------------------------------------
+    def free_handle(self):
+        """mem_obj.cpp find_avail_handle: the lowest free handle; 0 after KILL_OBJECTS."""
+        h = self.first_h
+        while h in self.objs:
+            h += 1
+        return h
+
+    def tracker(self, c):
+        r = self.regs
+        self.t_cmds.append(c)
+        size = struct.unpack_from("<I", r, 3)[0]
+        off = struct.unpack_from("<I", r, 7)[0]
+        h = r[0x0B]
+        if c in (0xAB, 0xAC, 0xAD):                      # XM / MOD / S3M_STREAM_LOAD
+            if off:                                       # a new module: off = its size
+                self.tstream = dict(cmd=c, total=off, pos=0, data=bytearray())
+            elif self.tstream is None or self.tstream["cmd"] != c:
+                self.status(ERR_INV_STATE)
+                return
+            s = self.tstream
+            if c == 0xAD and not off and not s.get("jumped"):
+                # the S3M parser of 2026.12.08 goes along the parapointers
+                # (xm_host_stream_take_at): the next part asked for is not the
+                # next in the file, and the host never knows its size or the end
+                s["pos"] = 0x60
+                s["jumped"] = True
+            left = s["total"] - s["pos"]
+            if not size or size > (left + 3) & ~3 or size & 3:
+                self.tstream = None
+                self.status(ERR_INV_SIZE)
+                return
+            k = len(self.tparts)
+            self.tparts.append((c, s["pos"], size))
+            if self.track_fail and self.track_fail[0] == k:
+                self.tstream = None
+                self.status(self.track_fail[1])
+                return
+            struct.pack_into("<II", r, 3, size, s["pos"])
+            self.push_n = size
+            self.xfer = "tstream"
+            self.armed = True
+            self.regs[1] = ST_M2S
+            self.busy_left = self.busy_polls
+            return
+        if c == 0xEF:                                    # BREAK
+            self.tstream = None
+            self.status(ST_READY)
+            return
+        if c == 0xE0:                                    # MAKE_OBJECT
+            hh = self.free_handle()
+            self.objs[hh] = dict(type=r[2], data=bytearray(size))
+            r[0x0B] = hh
+            self.status(ST_READY)
+            return
+        if c == 0xE1:                                    # WRITE_OBJECT
+            if h not in self.objs or off + size > len(self.objs[h]["data"]):
+                self.status(ERR_INV_STATE)
+                return
+            self.push_n = size
+            self.w_obj = (h, off)
+            self.xfer = "wobj"
+            self.armed = True
+            self.regs[1] = ST_M2S
+            self.busy_left = self.busy_polls
+            return
+        if c == 0xF2:                                    # UNZIP: 4 bytes of the size, zlib
+            o = self.objs.get(h)
+            if not o or o["type"] != 8:
+                self.status(ERR_INV_STATE)
+                return
+            d = bytes(o["data"])
+            n = struct.unpack_from("<I", d)[0]
+            x = zlib.decompress(d[4:])
+            assert len(x) == n, "XMZ: unpacked size"
+            self.objs[h] = dict(type=r[2], data=bytearray(x))
+            self.status(ST_READY)
+            self.busy_left = self.measure_polls
+            return
+        if c == 0xA0:                                    # TRACK_INIT
+            o = self.objs.get(h)
+            if not o or o["type"] not in (5, 10, 12):    # XM, MOD, S3M
+                self.status(0x87)                       # ESP_ERR_INV_HANDLE
+                return
+            self.modules.append(bytes(o["data"]))
+            self.init_types.append(o["type"])
+            o["type"] = {5: 9, 10: 11, 12: 13}[o["type"]]   # XMC, MDC, S3C
+            self.track = h
+            self.t_samples = 0
+            self.t_maxloop = 0
+            self.status(ST_READY)
+            self.busy_left = self.measure_polls
+            return
+        if c == 0xE4:                                    # KILL_OBJECTS
+            self.objs = {}
+            self.track = None
+            self.t_play = False
+            self.status(ST_READY)
+            return
+        if c == 0xA2:                                    # TRACK_STOP
+            self.t_play = False
+            self.status(ST_READY)
+            return
+        if h != self.track or self.track is None:
+            self.status(0x88)                           # INV_XM_HANDLE
+            return
+        if c == 0xA6:                                    # SET_PARAMS
+            self.t_maxloop = r[0x3A]
+        elif c == 0xA1:                                  # PLAY
+            if self.t_play:
+                self.status(ERR_INV_STATE)
+                return
+            self.t_play = True
+        elif c == 0xA8:                                  # GET_INFO
+            smp = self.t_samples
+            struct.pack_into("<BBBBBIHHBI", r, 0x28, 0x21 if self.t_play else 0x20, 1,
+                             smp // 88200, 10 + smp // 88200, (smp // 1378) % 64, smp, 125, 6,
+                             0, self.track_total)
+        else:
+            self.status(ERR_INV_COMMAND)
+            return
+        self.status(ST_READY)
+
     def push_done(self):
         if not self.armed or self.data_rx is None:
             if not self.armed:
                 self.data_rx = None     # nothing armed: the data is lost
             return
         self.armed = False
+        if self.xfer in ("tstream", "wobj"):
+            x = self.xfer
+            self.xfer = None
+            assert len(self.data_rx) == (self.push_n + 3) & ~3, \
+                "%s: %d bytes sent for DATA_SIZE %d" % (x, len(self.data_rx), self.push_n)
+            if x == "wobj":
+                hh, off = self.w_obj
+                d = self.data_rx[:self.push_n]
+                self.objs[hh]["data"][off:off + len(d)] = d
+                self.data_rx = None
+                self.status(ST_READY)
+                return
+            s = self.tstream
+            n = min(self.push_n, s["total"] - s["pos"])
+            s["data"] += self.data_rx[:n]
+            s["pos"] += n
+            self.data_rx = None
+            if s["pos"] < s["total"]:
+                self.status(ST_READY)
+                return
+            hh = self.free_handle()
+            self.objs[hh] = dict(type=9, data=s["data"])
+            self.modules.append(bytes(s["data"]))
+            self.tstream = None
+            self.track = hh
+            self.t_samples = 0
+            self.t_maxloop = 0
+            self.regs[0x0B] = hh
+            self.status(ST_READY)
+            self.busy_left = self.measure_polls     # the song measured
+            return
         d = self.data_rx[:self.push_n]
         if self.xfer == "url":
             self.xfer = None
@@ -421,6 +605,11 @@ class EspSim(Sim):
         f = getattr(self, "on_frame", {}).get(self.frame)
         if f:
             f()
+        if self.t_play:
+            self.t_samples += 882
+            if self.t_maxloop and self.t_samples >= self.track_total * self.t_maxloop:
+                self.t_samples = self.track_total * self.t_maxloop
+                self.t_play = False             # the pass is over: auto stop
         if self.ufile and not self.paused:
             self.url_frame()
             return

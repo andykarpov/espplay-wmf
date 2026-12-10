@@ -11,7 +11,9 @@ and the OUTPUT differ: keep them in step); `legacy` = the build for the stock WC
 stream, LOAD512 / GIPAGPL / LOADNONE, versions without `i`). A fix of the shared parts goes to both.
 
 `ESPPLAY.WMF`: a Wild Commander plugin (plugin system #10, sjasmplus) for TS-Conf with ZiFi32
-(ESP32-S3 on the SPI, ports #77 / #57). It plays MP3 / WAV / Ogg / FLAC / AAC / M4A, play lists and radio on the audio stream player of
+(ESP32-S3 on the SPI, ports #77 / #57). Modules (XM / XMZ / S3M / MOD) go to the tracker of the
+Korochinskiy firmware (`src/tracker.asm`, the work of his XMPLAY.WMF; stream loaders 0xAB / 0xAC of
+2026.12.08 for XM / MOD, S3M and XMZ as objects, `tracker.cpp`; object handles start at 0). It plays MP3 / WAV / Ogg / FLAC / AAC / M4A, play lists and radio on the audio stream player of
 the ESP firmware (`ESP_CMD_AUDIO_*` 0x90..0x9B, tslabs/zx-evo#97 + #98, `pentevo/esp32/doc/esp32-audio.md`;
 0x9A `AUDIO_URL_FILE` (PR #8) and 0x9B `AUDIO_GET_VIS` (PR #9) only in the Korochinskiy firmware;
 our fork andykarpov/zx-evo, branch `karabas/esp32-audio` / `karabas/esp32-release`). The plugin only reads the file
@@ -27,6 +29,13 @@ treble and the EMU build were taken out, so the two have diverged; fixes to the 
   exit, variables (right after the code, not in the file; `vol` and `vis_on` are in the file, kept
   while WC keeps the plugin). Code and variables end near #B600 (1.3.0), BUF is at #B800: check the
   ASSERTs when adding.
+- Two pages (header +34 = 2, blocks page 0 and page 1). `src/tracker.asm` is an overlay: assembled
+  with `DISP ovl_start` into page 1, copied by `ovl_tk` (main.asm, MNGC_PL then LDIR with DI) over
+  `ovl_start..ovl_end` = id3.asm + mpeg.asm, whose bytes are saved in page 1 at `P1_SAVE`; `ovl_mp3`
+  puts them back at the start of every file (`play_file`, the entry: the play list code uses
+  `read_text` of id3.asm). `ovl_cur` is in the file (a reload of the plugin brings the MP3 code).
+  ASSERTs: `TK_SIZE <= OVL_SIZE`, `vars_end <= BUF` (page 0 is full: vars end at #B800 in 1.4.0i).
+  Code in page 1 at #C000 never runs: WC gives #C000 back at every call.
 - `src/esp.asm`: SPI primitives (WR_REGS / RD_REGS / WR_DATA / W_END), the player commands, the
   stream line of WAV / FLAC / Ogg, the diagnostic window. A PUSH is padded with zeros to a multiple
   of 4 bytes: the DMA of the ESP32-S3 takes words, an odd length stalled the stream on the board.
@@ -35,8 +44,8 @@ treble and the EMU build were taken out, so the two have diverged; fixes to the 
   back in do_exit).
 - `src/ui.asm`: the window (25 rows; drawn before the ESP takes the stream, filled again after); `src/id3.asm`, `src/mpeg.asm` (MP3 only); `src/reader.asm` (buffered
   FILEX READ_AT of the file of FENTRY, BUF 2 KB at #B800); `src/math.asm`; `src/wc*.asm` (WC API).
-- `test/`: `wcsim.py` (WC), `espsim.py` (the ESP: a model of `audio_stream.cpp`; keep it in step with
-  the firmware), `tags.py`, `player.py`, `playlist.py`, `vis.py`, `common.py`, `gen.py` (ffmpeg test files into
+- `test/`: `wcsim.py` (WC), `espsim.py` (the ESP: a model of `audio_stream.cpp` and of the tracker
+  commands of `tracker.cpp`; keep it in step with the firmware), `tags.py`, `player.py`, `playlist.py`, `vis.py`, `tracker.py`, `common.py`, `gen.py` (ffmpeg test files into
   test/work), `run.py` (all of them; `make test`).
 
 ## Rules

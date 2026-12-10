@@ -1,11 +1,12 @@
 ;; ESPPLAY.WMF - Wild Commander plugin that plays MP3, WAV, Ogg Vorbis, FLAC,
 ;; AAC and M4A, and play lists of them (.m3u, .m3u8, .pls), on the ESP32 of TS-Conf (ZiFi32 with the audio stream player,
 ;; ESP_CMD_AUDIO_*): the plugin reads the file and pushes it over the SPI, the
-;; ESP decodes it and mixes it into its sound output.
+;; ESP decodes it and mixes it into its sound output. Modules (XM, XMZ, S3M,
+;; MOD) go to the tracker of the ESP (tracker.asm).
 ;;
 ;; Build: sjasmplus --inc=src src/main.asm  ->  ESPPLAY.WMF
 
-    DEFINE ESPPLAY_VERSION "1.3.0i"
+    DEFINE ESPPLAY_VERSION "1.4.0i"
 
 CPU_CLOCK       equ 2           ; TURBOPL: 0 = 3.5, 1 = 7, 2 = 14 MHz
 SEEK_SEC        equ 10          ; seconds per <- / ->
@@ -28,14 +29,16 @@ header:
     db "WildCommanderMDL"                   ; +16
     db #10                                  ; +32 format version
     db 0                                    ; +33
-    db 1                                    ; +34 pages
+    db 2                                    ; +34 pages
     db 0                                    ; +35 page at #8000
     db 0, (code_end - #8000 + 511) / 512    ; +36 block: page 0, 512-byte sectors
-    ds 5*2                                  ;     no more blocks
+    db 1, (P1_SAVE - #C000) / 512           ;     page 1: the module code (tracker.asm)
+    ds 4*2                                  ;     no more blocks
     ds 15                                   ; +48
     db 0                                    ; +63 run by ENTER and F3
     db "MP3", "WAV", "OGG", "FLA", "AAC", "M4A", "M3U", "PLS" ; +64 extensions (FLA: .flac, M3U: .m3u8 too)
-    ds 24*3
+    db "XM ", "XMZ", "S3M", "MOD"
+    ds 20*3
     db 0                                    ; +160
     dd #FFFFFFFF                            ; +161 any file size
 name_start:
@@ -77,6 +80,7 @@ entry:
     xor a                       ; WCX_ESC
     ret
 .byext:
+    call ovl_mp3                ; the play list code (read_text) is in the overlay place
     xor a
     ld (no_urlfile),a           ; AUDIO_URL_FILE tried again at every start
     ld (vis_none),a             ; AUDIO_GET_VIS too
@@ -125,6 +129,7 @@ entry:
 
 ;; One file: the one WC passed, or entry pl_idx of the play list
 play_file:
+    call ovl_mp3
     ld a,(pl_mode)
     or a
     jr z,.one
@@ -138,6 +143,7 @@ play_file:
     ld (err_wait),a
     ld (exit_req),a
     ld (fcnt),a
+    ld (esp_long),a
     ld (urlfile),a
     ld (urlprobe),a
     ld (seek_wait),a
@@ -164,6 +170,8 @@ play_file:
 .wx:
     ld a,c
     ld (wnd+2),a
+    call tk_ext                 ; a module: the tracker of the ESP
+    jp nz,tk_go
 
     xor a
     ld (esp_fmt_shown),a
@@ -738,12 +746,119 @@ exit_panel:
     ld sp,(entry_sp)
     ret
 
+;; ---------------------------------------------------------------------------
+;; Modules: tracker.asm, an overlay in the place of id3.asm + mpeg.asm
+;; ---------------------------------------------------------------------------
+;; OUT: NZ and A = TK_* if fname is a module (.xm .xmz .s3m .mod)
+tk_ext:
+    call ext_ptr
+    jr z,.no
+    ld a,(hl) : or #20 : ld b,a
+    inc hl
+    ld a,(hl) : or #20 : ld c,a
+    inc hl
+    ld a,(hl)
+    or a
+    jr z,.e
+    or #20
+    ld e,a
+    inc hl
+    ld a,(hl)
+    or a
+    jr nz,.no                   ; four letters or more
+    ld a,e
+.e:
+    ld e,a                      ; B, C, E = the extension, E = 0 for two letters
+    ld a,b
+    cp 'x' : jr z,.x
+    cp 's' : jr z,.s
+    cp 'm' : jr nz,.no
+    ld a,c : cp 'o' : jr nz,.no
+    ld a,e : cp 'd' : jr nz,.no
+    ld a,TK_MOD
+    or a
+    ret
+.s:
+    ld a,c : cp '3' : jr nz,.no
+    ld a,e : cp 'm' : jr nz,.no
+    ld a,TK_S3M
+    or a
+    ret
+.x:
+    ld a,c : cp 'm' : jr nz,.no
+    ld a,e
+    ld c,TK_XM
+    or a
+    jr z,.ret
+    cp 'z' : jr nz,.no
+    ld c,TK_XMZ
+.ret:
+    ld a,c
+    or a                        ; NZ
+    ret
+.no:
+    xor a
+    ret
+
+;; A = TK_*: the module code in, then it plays the file
+tk_go:
+    push af
+    call ovl_tk
+    pop af
+    jp tk_play
+
+;; The module code into the overlay place; the MP3 code it covers saved in
+;; page 1. Page 1 is at #C000 from MNGC_PL until the next call of WC: no
+;; call in between, the interrupts off (WC may draw there).
+ovl_tk:
+    ld a,(ovl_cur)
+    or a
+    ret nz
+    call ovl_p1
+    ld hl,ovl_start
+    ld de,P1_SAVE
+    ld bc,OVL_SIZE
+    ldir
+    ld hl,#C000
+    ld de,ovl_start
+    ld bc,TK_SIZE
+    ldir
+    ei
+    ld a,1
+    ld (ovl_cur),a
+    ret
+
+;; The MP3 code back (it holds the text conversion of the play lists too)
+ovl_mp3:
+    ld a,(ovl_cur)
+    or a
+    ret z
+    call ovl_p1
+    ld hl,P1_SAVE
+    ld de,ovl_start
+    ld bc,OVL_SIZE
+    ldir
+    ei
+    xor a
+    ld (ovl_cur),a
+    ret
+
+ovl_p1:
+    ld a,1
+    ex af,af'
+    WCALL WCF_MNGCPL
+    di
+    ret
+
     include "wc.asm"
     include "esp.asm"
     include "math.asm"
     include "reader.asm"
+ovl_start:
     include "id3.asm"
     include "mpeg.asm"
+ovl_end:
+OVL_SIZE    equ ovl_end - ovl_start
     include "ui.asm"
     include "playlist.asm"
     include "wifi.asm"
@@ -752,9 +867,24 @@ exit_panel:
 ;; Kept while WC keeps the plugin loaded: the volume of the last track, the analyzer on
 vol         db VOL_START
 vis_on      db 1
+ovl_cur     db 0                ; the overlay place holds: 0 the MP3 code, 1 the module code
 
 code_end:
     ds (512 - ($ & 511)) & 511
+
+;; ---------------------------------------------------------------------------
+;; Page 1: the module code as it runs at ovl_start, then the save place of the
+;; MP3 code (not in the file)
+;; ---------------------------------------------------------------------------
+    ORG #C000
+    DISP ovl_start
+    include "tracker.asm"
+    ENT
+TK_SIZE     equ $ - #C000
+    ASSERT TK_SIZE <= OVL_SIZE
+    ds (512 - ($ & 511)) & 511
+P1_SAVE     equ $
+    ASSERT P1_SAVE + OVL_SIZE <= #10000
     OUTEND
 
 ;; ---------------------------------------------------------------------------
@@ -832,6 +962,7 @@ stress_n    ds 1
 fault_n     ds 1
 fault_on    ds 1
 esp_xcmd    ds 1
+esp_long    ds 1                ; esp_xfer: esp_waits more while the ESP is busy
 radio       ds 1                ; the entry is a URL: the ESP reads it
 urlfile     ds 1                ; ... by AUDIO_URL_FILE (a file: seek, its end)
 urlprobe    ds 1                ; ... file or stream not known yet

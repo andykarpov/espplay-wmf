@@ -12,8 +12,8 @@ stream, LOAD512 / GIPAGPL / LOADNONE, versions without `i`). A fix of the shared
 
 `ESPPLAY.WMF`: a Wild Commander plugin (plugin system #10, sjasmplus) for TS-Conf with ZiFi32
 (ESP32-S3 on the SPI, ports #77 / #57). Modules (XM / XMZ / S3M / MOD) go to the tracker of the
-Korochinskiy firmware (`src/tracker.asm`, the work of his XMPLAY.WMF; stream loaders 0xAB..0xAD of
-2026.12.08, `tracker.cpp`). It plays MP3 / WAV / Ogg / FLAC / AAC / M4A, play lists and radio on the audio stream player of
+Korochinskiy firmware (`src/tracker.asm`, the work of his XMPLAY.WMF; stream loaders 0xAB / 0xAC of
+2026.12.08 for XM / MOD, S3M and XMZ as objects, `tracker.cpp`; object handles start at 0). It plays MP3 / WAV / Ogg / FLAC / AAC / M4A, play lists and radio on the audio stream player of
 the ESP firmware (`ESP_CMD_AUDIO_*` 0x90..0x9B, tslabs/zx-evo#97 + #98, `pentevo/esp32/doc/esp32-audio.md`;
 0x9A `AUDIO_URL_FILE` (PR #8) and 0x9B `AUDIO_GET_VIS` (PR #9) only in the Korochinskiy firmware;
 our fork andykarpov/zx-evo, branch `karabas/esp32-audio` / `karabas/esp32-release`). The plugin only reads the file

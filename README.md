@@ -55,9 +55,9 @@ the OPL of ZiFi32.
   from [andykarpov/zx-evo `karabas/esp32-release`](https://github.com/andykarpov/zx-evo/tree/karabas/esp32-release).
   For the Karabas Mini G it is in [karabas-go `firmware/esp32-s3`](https://github.com/andykarpov/karabas-go/tree/master/firmware/esp32-s3).
   The protocol is described in `pentevo/esp32/doc/esp32-audio.md` there.
-- Modules need the stream loaders of the tracker (`XM_STREAM_LOAD` 0xAB, `MOD_STREAM_LOAD` 0xAC,
-  `S3M_STREAM_LOAD` 0xAD) of the Korochinskiy firmware 2026.12.08 or newer (karabas-go
-  `firmware/esp32-s3` of 2026-12-08); XMZ is unpacked by its `UNZIP`.
+- Modules need the stream loaders of the tracker (`XM_STREAM_LOAD` 0xAB, `MOD_STREAM_LOAD` 0xAC)
+  of the Korochinskiy firmware 2026.12.08 or newer (karabas-go `firmware/esp32-s3` of 2026-12-08).
+  S3M and XMZ go as an object (the whole file in the memory of the ESP), XMZ unpacked by its `UNZIP`.
 - Wild Commander Improved 1.11i with `FILEX.WMF` (it is in its `[PLUGINS]` by default).
 
 ## Install
@@ -167,6 +167,8 @@ If the ESP32 is not on Wi-Fi, the plugin joins the network saved by the
 - Radio: no HLS (`.m3u8` of segments); a play list is read from the SD card, not from a URL.
 - Tags of WAV, FLAC and Ogg are not read. ID3v1 (at the end of a file) is not read.
 - Minutes are shown up to 99:59.
+- A module must fit into the memory of the ESP32 with the player around it: a 3.3 MB XM of 32
+  channels did not (`Too big for ESP32`, then the next file); 1 MB ones play.
 
 ## Build and tests
 

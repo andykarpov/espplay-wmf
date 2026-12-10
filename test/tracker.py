@@ -95,7 +95,8 @@ x = s3m()
 s = sim(x, b"second.s3m", track_total=44100 * 2)
 code = s.run(snap_at=(40,))
 snap = s.snapshots[40]
-t("S3M: S3M_STREAM_LOAD, the file", s.modules == [x] and {p[0] for p in s.tparts} == {0xAD})
+t("S3M: an object (MAKE, WRITE.., INIT), no S3M_STREAM_LOAD", s.modules == [x] and s.init_types == [12]
+  and 0xAD not in s.t_cmds and len(x) > 2048, (s.init_types, [hex(c) for c in s.t_cmds[:6]]))
 t("S3M: title", "Second Reality" in row(snap, "Title:"), row(snap, "Title:"))
 t("S3M: Scream Tracker 3.20", "Scream Tracker 3.20" in row(snap, "Tracker:"), row(snap, "Tracker:"))
 r = row(snap, "Channels:")
@@ -157,6 +158,12 @@ t("error: shown with its code", "ESP32 error #8F" in s.snapshots[20], row(s.snap
 t("error: BREAK sent", 0xEF in s.t_cmds, [hex(c) for c in s.t_cmds])
 t("error: no PLAY", 0xA1 not in s.t_cmds)
 t("error: the next file after it", code == 2 and s.frame >= 100, (code, s.frame))
+
+# -- a module too big for the ESP (a 3.3 MB XM on the board): out of memory in words
+s = sim(xm(), b"big.xm", track_fail=(2, 0x99))
+code = s.run(snap_at=(20,))
+t("out of memory: said so", "Too big for ESP32" in s.snapshots[20], row(s.snapshots[20], "error"))
+t("out of memory: the next file", code == 2, code)
 
 # -- the overlay: an MP3 after a module in the same memory, its tag read again
 song = tagged(raw("cbr128.mp3")[:60000], [TIT2(encoding=1, text="After the module")])

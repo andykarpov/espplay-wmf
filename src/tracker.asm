@@ -9,12 +9,17 @@
 ;; rest of the plugin does. Its variables are part of it: set up again at
 ;; every copy.
 ;;
-;; The firmware (2026.12.08 and later): XM / S3M / MOD by the stream loaders
-;; (0xAB / 0xAD / 0xAC: the ESP asks part after part, DATA_OFFSET and
-;; DATA_SIZE, and builds the module while it reads; READY with the handle
-;; after the last part, after the length of the song is measured, up to 5 s);
-;; XMZ (4 bytes of the unpacked size, then zlib) as an object: MAKE_OBJECT,
-;; WRITE_OBJECT, UNZIP, TRACK_INIT. Then TRACK_SET_PARAMS (one pass of the
+;; The firmware (2026.12.08 and later): XM / MOD by the stream loaders
+;; (0xAB / 0xAC: the ESP asks part after part, DATA_OFFSET and DATA_SIZE, and
+;; builds the module while it reads; READY with the handle after the last
+;; part, after the length of the song is measured, up to 5 s). S3M and XMZ
+;; (4 bytes of the unpacked size, then zlib) as an object: MAKE_OBJECT,
+;; WRITE_OBJECT, (UNZIP), TRACK_INIT. S3M_STREAM_LOAD (0xAD) of 2026.12.08
+;; follows the parapointers: it asks for parts out of order, of a size the
+;; host must guess (more than is left from there = the stream aborted) and
+;; tells no end; the XMPLAY of its author needs a later firmware for it.
+;; Object handles start at 0 (find_avail_handle): tk_on, not the handle,
+;; says that a module plays. Then TRACK_SET_PARAMS (one pass of the
 ;; song), TRACK_PLAY, TRACK_GET_INFO once a frame; TRACK_STOP / TRACK_PLAY
 ;; pause it (the player goes on from where it stopped). The tracker has no
 ;; volume of its own for the host and no seek: the keys of those do nothing.
@@ -45,7 +50,6 @@ C_T_PARAMS      equ #A6
 C_T_INFO        equ #A8
 C_XM_LOAD       equ #AB
 C_MOD_LOAD      equ #AC
-C_S3M_LOAD      equ #AD
 C_BREAK         equ #EF
 C_MKOBJ         equ #E0
 C_WROBJ         equ #E1
@@ -53,13 +57,15 @@ C_KILL          equ #E4
 C_UNZIP         equ #F2
 OT_XM           equ 5
 OT_ZIP          equ 8
+OT_S3M          equ 12
 TS_STOPPED      equ #20
 E_ERR_STATE     equ #82             ; ESP_ERR_INV_STATE
 E_ERR_READ      equ #FF             ; ours: the card did not give the file
 
 TK_CHUNK        equ BUFSZ
 LONG_WAITS      equ 10              ; esp_waits of ~1 s: a module measured, unpacked
-TK_RATE         equ 44100           ; samples a second of the tracker
+TK_RATE         equ 44100
+E_ERR_NOMEM     equ #99             ; ESP_ERR_OUT_OF_MEMORY: the module is too big           ; samples a second of the tracker
 
 X_TK_LOAD       equ 7               ; the Load bar (Buf of the stream is at 6)
 
@@ -68,6 +74,7 @@ tk_play:
     ld (tk_type),a
     xor a
     ld (tk_handle),a
+    ld (tk_on),a
     ld (tk_info + TI_STATUS),a
     call tk_head
     WCALL WCF_GEDPL
@@ -82,6 +89,8 @@ tk_play:
     jr c,tk_fail
     call tk_start
     jr c,tk_fail
+    ld a,1
+    ld (tk_on),a                ; handle 0 is a valid object
     ld hl,s_empty
     call tk_status
     call vis_start
@@ -115,6 +124,9 @@ tk_exit:
 ;; ERR_FRAMES (Esc at once), then the next file
 tk_fail:
     ld (tk_err),a
+    ld hl,s_tk_nomem
+    cp E_ERR_NOMEM
+    jr z,.show
     ld de,tbuf
     ld hl,s_tk_err
     call sapp
@@ -123,6 +135,7 @@ tk_fail:
     xor a
     ld (de),a
     ld hl,tbuf
+.show:
     call tk_status
     ld b,ERR_FRAMES
 .wait:
@@ -181,12 +194,11 @@ tk_load:
     ld (tk_pos+2),hl
     ld a,(tk_type)
     cp TK_XMZ
-    jp z,tk_load_zip
+    jp z,tk_load_obj
+    cp TK_S3M                   ; S3M_STREAM_LOAD of 2026.12.08 jumps along the
+    jp z,tk_load_obj            ; parapointers, size and end not told: an object
     ld c,C_XM_LOAD
     cp TK_XM
-    jr z,.cmd
-    ld c,C_S3M_LOAD
-    cp TK_S3M
     jr z,.cmd
     ld c,C_MOD_LOAD
 .cmd:
@@ -311,12 +323,19 @@ tk_send:
     or a
     ret
 
-;; XMZ: the file as an object of the ESP, unpacked there, then the module made
-tk_load_zip:
+;; XMZ, S3M: the file as an object of the ESP (XMZ unpacked there), then
+;; TRACK_INIT makes the module of it
+tk_load_obj:
     ld d,E_REG_SIZE
     ld hl,file_size
     call esp_wr32
-    ld de,R_OBJ_TYPE*256 + OT_ZIP
+    ld e,OT_ZIP
+    ld a,(tk_type)
+    cp TK_XMZ
+    jr z,.type
+    ld e,OT_S3M
+.type:
+    ld d,R_OBJ_TYPE
     call esp_wr8
     ld a,C_MKOBJ
     call esp_run
@@ -350,6 +369,9 @@ tk_load_zip:
     jr c,.fail
     jr .part
 .unzip:
+    ld a,(tk_type)
+    cp TK_XMZ
+    jr nz,.init
     call tk_set_handle
     ld de,R_OBJ_TYPE*256 + OT_XM
     call esp_wr8
@@ -361,6 +383,7 @@ tk_load_zip:
     jr c,.fail
     cp E_ST_READY
     jr nz,.fail
+.init:
     call tk_set_handle
     ld a,C_T_INIT
     call tk_run_long
@@ -582,7 +605,7 @@ tk_line:
     ld hl,s_tk_mod
 .t:
     call sapp
-    ld a,(tk_handle)
+    ld a,(tk_on)
     or a
     jr z,.end                   ; not playing yet
     ld hl,s_tk_pos
@@ -1064,6 +1087,7 @@ s_tk_it:    db "Impulse Tracker",0
 s_tk_schism: db "Schism Tracker",0
 s_tk_mpt:   db "OpenMPT",0
 s_tk_s3mf:  db "S3M",0
+s_tk_nomem: db "Too big for ESP32",0
 s_tk_amiga: db "Amiga MOD, ",0
 s_tk_amiga15: db "Amiga MOD, 15 samples",0
 tk_zero:    dd 0
@@ -1071,6 +1095,7 @@ tk_zero:    dd 0
 ;; Variables: copied in with the code, set up by tk_play / tk_head
 tk_type     db 0
 tk_handle   db 0
+tk_on       db 0
 tk_cmd      db 0
 tk_err      db 0
 tk_n        dw 0

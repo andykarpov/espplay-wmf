@@ -11,7 +11,9 @@ The tracker (tracker.cpp of the Korochinskiy firmware 2026.12.08): the stream
 loaders of XM / MOD / S3M (0xAB / 0xAC / 0xAD: the first part with DATA_OFFSET
 = the file size, then 0; the ESP answers M2S with the offset and size of the
 part it takes, READY after it, the handle after the last one, BUSY while the
-song is measured), objects (MAKE / WRITE_OBJECT, UNZIP of XMZ, TRACK_INIT),
+song is measured; 0xAD jumps to another offset after the first part, as the
+parser of the firmware follows the parapointers), objects (MAKE / WRITE_OBJECT,
+UNZIP of XMZ, TRACK_INIT of XM / MOD / S3M; handles from 0, the lowest free),
 TRACK_SET_PARAMS (one pass), PLAY / STOP (the position kept), GET_INFO,
 KILL_OBJECTS, BREAK. The module plays 882 samples a frame.
 """
@@ -49,7 +51,8 @@ class EspSim(Sim):
         self.measure_polls = measure_polls
         self.track_fail = track_fail
         self.objs = {}                  # handle -> dict(type, data)
-        self.next_h = 1
+        self.init_types = []            # object types TRACK_INIT made a module of
+        self.first_h = 0                # find_avail_handle: the lowest free, from 0
         self.tstream = None             # the stream load going on
         self.tparts = []                # (command, offset, size) of every stream part
         self.track = None               # handle of the module loaded / playing
@@ -414,6 +417,13 @@ class EspSim(Sim):
         self.status(ST_READY)
 
     # -- the tracker ----------------------------------------------------
+    def free_handle(self):
+        """mem_obj.cpp find_avail_handle: the lowest free handle; 0 after KILL_OBJECTS."""
+        h = self.first_h
+        while h in self.objs:
+            h += 1
+        return h
+
     def tracker(self, c):
         r = self.regs
         self.t_cmds.append(c)
@@ -427,6 +437,12 @@ class EspSim(Sim):
                 self.status(ERR_INV_STATE)
                 return
             s = self.tstream
+            if c == 0xAD and not off and not s.get("jumped"):
+                # the S3M parser of 2026.12.08 goes along the parapointers
+                # (xm_host_stream_take_at): the next part asked for is not the
+                # next in the file, and the host never knows its size or the end
+                s["pos"] = 0x60
+                s["jumped"] = True
             left = s["total"] - s["pos"]
             if not size or size > (left + 3) & ~3 or size & 3:
                 self.tstream = None
@@ -450,8 +466,7 @@ class EspSim(Sim):
             self.status(ST_READY)
             return
         if c == 0xE0:                                    # MAKE_OBJECT
-            hh = self.next_h
-            self.next_h += 1
+            hh = self.free_handle()
             self.objs[hh] = dict(type=r[2], data=bytearray(size))
             r[0x0B] = hh
             self.status(ST_READY)
@@ -482,11 +497,12 @@ class EspSim(Sim):
             return
         if c == 0xA0:                                    # TRACK_INIT
             o = self.objs.get(h)
-            if not o or o["type"] != 5:
-                self.status(0x88)
+            if not o or o["type"] not in (5, 10, 12):    # XM, MOD, S3M
+                self.status(0x87)                       # ESP_ERR_INV_HANDLE
                 return
             self.modules.append(bytes(o["data"]))
-            o["type"] = 9                               # XMC
+            self.init_types.append(o["type"])
+            o["type"] = {5: 9, 10: 11, 12: 13}[o["type"]]   # XMC, MDC, S3C
             self.track = h
             self.t_samples = 0
             self.t_maxloop = 0
@@ -549,8 +565,7 @@ class EspSim(Sim):
             if s["pos"] < s["total"]:
                 self.status(ST_READY)
                 return
-            hh = self.next_h
-            self.next_h += 1
+            hh = self.free_handle()
             self.objs[hh] = dict(type=9, data=s["data"])
             self.modules.append(bytes(s["data"]))
             self.tstream = None

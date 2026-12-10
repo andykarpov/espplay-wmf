@@ -4,9 +4,11 @@
 
 - Modules: **XM, XMZ, S3M, MOD** on the tracker of the ESP32 (the work of XMPLAY.WMF of Alex
   Korochinskiy moved into ESPPLAY; the spectrum analyzer and the L / R meters now show modules too).
-  XM / S3M / MOD go by the stream loaders of the firmware 2026.12.08 (the ESP asks for part after
-  part and builds the module as it reads, no copy of the file in its memory); XMZ as an object,
-  unpacked by the ESP, then TRACK_INIT. One pass of the song, then the next file; `S` pauses
+  XM / MOD go by the stream loaders of the firmware 2026.12.08 (the ESP asks for part after
+  part and builds the module as it reads, no copy of the file in its memory); S3M and XMZ as an
+  object (XMZ unpacked by the ESP), then TRACK_INIT: S3M_STREAM_LOAD of that firmware asks for
+  parts out of order and tells no end (on the board: error #82, then the loader of the ESP hung).
+  A module too big for the ESP: `Too big for ESP32` (status #99), then the next file. One pass of the song, then the next file; `S` pauses
   (TRACK_STOP / TRACK_PLAY); no seek and no volume (the tracker has none for the host). The window
   of a module: name, tracker, channels / instruments / patterns from the header; position, pattern,
   row, BPM / speed, time and length from TRACK_GET_INFO; Load while the file goes to the ESP.

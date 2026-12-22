@@ -16,6 +16,12 @@ parser of the firmware follows the parapointers), objects (MAKE / WRITE_OBJECT,
 UNZIP of XMZ, TRACK_INIT of XM / MOD / S3M; handles from 0, the lowest free),
 TRACK_SET_PARAMS (one pass), PLAY / STOP (the position kept), GET_INFO,
 KILL_OBJECTS, BREAK. The module plays 882 samples a frame.
+track_new (2026.12.15, tracker.cpp of 4f568c8): XMZ_STREAM_LOAD 0xAE (the packed
+file part after part, unpacked and built after the last one; a DATA_SIZE of 0
+refused before anything else), a DATA_SIZE over the end of the file cut, not
+refused, DATA_OFFSET = 0xFFFFFFFF when the module is built, 0xAD to its end: the
+parts follow s3m_walk (a jump to the end of the file, then back). False: the
+firmware of 2026.12.08 (no 0xAE, 0xAD not usable); None: the same, 0xAE not answered.
 """
 import struct
 import zlib
@@ -40,7 +46,7 @@ class EspSim(Sim):
                  lost_wend=(), rearm=False, bitrate=0,
                  radio_meta=None, radio_fail=0, connect_frames=10, net=2, wifi=None,
                  urlfile_cmd=False, url_files=None, fetch_rate=None, readahead=0, pcm_lag=0,
-                 vis=None, track_total=44100 * 20, measure_polls=50, track_fail=None, **kw):
+                 vis=None, track_total=44100 * 20, measure_polls=50, track_fail=None, track_new=True, **kw):
         # AUDIO_GET_VIS (0x9B, the Korochinskiy firmware): None = not there (INV_COMMAND),
         # else frame -> (16 band levels, peak L, peak R), 0.5 dB steps, 120 = 0 dB
         self.vis = vis
@@ -50,6 +56,7 @@ class EspSim(Sim):
         self.track_total = track_total
         self.measure_polls = measure_polls
         self.track_fail = track_fail
+        self.track_new = track_new
         self.objs = {}                  # handle -> dict(type, data)
         self.init_types = []            # object types TRACK_INIT made a module of
         self.first_h = 0                # find_avail_handle: the lowest free, from 0
@@ -403,7 +410,7 @@ class EspSim(Sim):
             self.ring = 0
         elif c == 0x97:                                  # GET_STATE
             pass
-        elif 0xA0 <= c <= 0xAD or c in (0xE0, 0xE1, 0xE4, 0xEF, 0xF2):
+        elif 0xA0 <= c <= 0xAE or c in (0xE0, 0xE1, 0xE4, 0xEF, 0xF2):
             self.tracker(c)
             return
         elif c == 0x02:                                  # GET_VER
@@ -424,26 +431,48 @@ class EspSim(Sim):
             h += 1
         return h
 
+    @staticmethod
+    def s3m_walk(total):
+        """What the S3M parser reads, in its order: [start, end) of the file."""
+        q = total * 3 // 4
+        return [[0, 0x60], [q, total], [0x60, q]]
+
     def tracker(self, c):
         r = self.regs
         self.t_cmds.append(c)
         size = struct.unpack_from("<I", r, 3)[0]
         off = struct.unpack_from("<I", r, 7)[0]
         h = r[0x0B]
-        if c in (0xAB, 0xAC, 0xAD):                      # XM / MOD / S3M_STREAM_LOAD
+        if c == 0xAE and not self.track_new:
+            if self.track_new is None:
+                self.regs[1] = ST_BUSY
+            else:
+                self.status(ERR_INV_COMMAND)
+            return
+        if 0xAB <= c <= 0xAE:                            # XM / MOD / S3M / XMZ_STREAM_LOAD
+            if not size:                                  # before anything else
+                self.status(ERR_INV_SIZE)
+                return
             if off:                                       # a new module: off = its size
+                if self.tstream is not None:
+                    self.status(ERR_INV_STATE)
+                    return
                 self.tstream = dict(cmd=c, total=off, pos=0, data=bytearray())
+                if c == 0xAD and self.track_new:
+                    self.tstream.update(walk=self.s3m_walk(off), data=bytearray(off), got=0)
             elif self.tstream is None or self.tstream["cmd"] != c:
                 self.status(ERR_INV_STATE)
                 return
             s = self.tstream
-            if c == 0xAD and not off and not s.get("jumped"):
+            if c == 0xAD and not self.track_new and not off and not s.get("jumped"):
                 # the S3M parser of 2026.12.08 goes along the parapointers
                 # (xm_host_stream_take_at): the next part asked for is not the
                 # next in the file, and the host never knows its size or the end
                 s["pos"] = 0x60
                 s["jumped"] = True
             left = s["total"] - s["pos"]
+            if self.track_new:
+                size = min(size, (left + 3) & ~3)
             if not size or size > (left + 3) & ~3 or size & 3:
                 self.tstream = None
                 self.status(ERR_INV_SIZE)
@@ -559,12 +588,36 @@ class EspSim(Sim):
                 return
             s = self.tstream
             n = min(self.push_n, s["total"] - s["pos"])
-            s["data"] += self.data_rx[:n]
-            s["pos"] += n
+            d = self.data_rx[:n]
             self.data_rx = None
-            if s["pos"] < s["total"]:
-                self.status(ST_READY)
-                return
+            if "walk" in s:
+                # the parser takes what it wants of the part, then asks further
+                a, b, w = s["pos"], s["pos"] + n, s["walk"]
+                while w and a <= w[0][0] < b:
+                    p, e = w[0][0], min(b, w[0][1])
+                    s["data"][p:e] = d[p - a:e - a]
+                    s["got"] += e - p
+                    w[0][0] = e
+                    if e < w[0][1]:
+                        break
+                    w.pop(0)
+                if w:
+                    s["pos"] = w[0][0]
+                    self.status(ST_READY)
+                    return
+                assert s["got"] == s["total"]
+            else:
+                s["data"] += d
+                s["pos"] += n
+                if s["pos"] < s["total"]:
+                    self.status(ST_READY)
+                    return
+            if s["cmd"] == 0xAE:
+                x = zlib.decompress(bytes(s["data"][4:]))
+                assert len(x) == struct.unpack_from("<I", s["data"])[0], "XMZ: unpacked size"
+                s["data"] = x
+            if self.track_new:
+                struct.pack_into("<I", self.regs, 7, 0xFFFFFFFF)
             hh = self.free_handle()
             self.objs[hh] = dict(type=9, data=s["data"])
             self.modules.append(bytes(s["data"]))

@@ -12,12 +12,16 @@
 ;; The firmware (2026.12.08 and later): XM / MOD by the stream loaders
 ;; (0xAB / 0xAC: the ESP asks part after part, DATA_OFFSET and DATA_SIZE, and
 ;; builds the module while it reads; READY with the handle after the last
-;; part, after the length of the song is measured, up to 5 s). S3M and XMZ
-;; (4 bytes of the unpacked size, then zlib) as an object: MAKE_OBJECT,
-;; WRITE_OBJECT, (UNZIP), TRACK_INIT. S3M_STREAM_LOAD (0xAD) of 2026.12.08
-;; follows the parapointers: it asks for parts out of order, of a size the
-;; host must guess (more than is left from there = the stream aborted) and
-;; tells no end; the XMPLAY of its author needs a later firmware for it.
+;; part, after the length of the song is measured, up to 8 s). From
+;; 2026.12.15 XMZ (4 bytes of the unpacked size, then zlib) and S3M go so too,
+;; without a copy of the whole module in the memory of the ESP: 0xAE keeps the
+;; packed file and unpacks it into the XM parser after the last part; 0xAD
+;; follows the parapointers, so the ESP says the offset of every part (back
+;; too), cuts the size at the end of the file and tells the end by DATA_OFFSET
+;; = #FFFFFFFF. In 2026.12.08 there is no 0xAE, and 0xAD aborts at the end of
+;; the file and then hangs: tk_load asks first (0xAE of 0 bytes: refused by
+;; its size, or not known), and there both go as an object: MAKE_OBJECT,
+;; WRITE_OBJECT, (UNZIP), TRACK_INIT.
 ;; Object handles start at 0 (find_avail_handle): tk_on, not the handle,
 ;; says that a module plays. Then TRACK_SET_PARAMS (one pass of the
 ;; song), TRACK_PLAY, TRACK_GET_INFO once a frame; TRACK_STOP / TRACK_PLAY
@@ -50,6 +54,8 @@ C_T_PARAMS      equ #A6
 C_T_INFO        equ #A8
 C_XM_LOAD       equ #AB
 C_MOD_LOAD      equ #AC
+C_S3M_LOAD      equ #AD
+C_XMZ_LOAD      equ #AE
 C_BREAK         equ #EF
 C_MKOBJ         equ #E0
 C_WROBJ         equ #E1
@@ -60,12 +66,13 @@ OT_ZIP          equ 8
 OT_S3M          equ 12
 TS_STOPPED      equ #20
 E_ERR_STATE     equ #82             ; ESP_ERR_INV_STATE
+E_ERR_SIZE      equ #84             ; ESP_ERR_INV_SIZE
 E_ERR_READ      equ #FF             ; ours: the card did not give the file
 
 TK_CHUNK        equ BUFSZ
-LONG_WAITS      equ 10              ; esp_waits of ~1 s: a module measured, unpacked
-TK_RATE         equ 44100
-E_ERR_NOMEM     equ #99             ; ESP_ERR_OUT_OF_MEMORY: the module is too big           ; samples a second of the tracker
+LONG_WAITS      equ 20              ; esp_waits of ~1 s: a module unpacked, then measured (8 s)
+TK_RATE         equ 44100           ; samples a second of the tracker
+E_ERR_NOMEM     equ #99             ; ESP_ERR_OUT_OF_MEMORY: the module is too big
 
 X_TK_LOAD       equ 7               ; the Load bar (Buf of the stream is at 6)
 
@@ -193,14 +200,25 @@ tk_load:
     ld (tk_pos),hl
     ld (tk_pos+2),hl
     ld a,(tk_type)
-    cp TK_XMZ
-    jp z,tk_load_obj
-    cp TK_S3M                   ; S3M_STREAM_LOAD of 2026.12.08 jumps along the
-    jp z,tk_load_obj            ; parapointers, size and end not told: an object
     ld c,C_XM_LOAD
     cp TK_XM
     jr z,.cmd
     ld c,C_MOD_LOAD
+    cp TK_MOD
+    jr z,.cmd
+    ; XMZ, S3M: 0xAE of 0 bytes changes nothing: a bad size where it is there;
+    ; any other answer is a firmware whose 0xAD can not be used either
+    ld hl,tk_zero
+    ld d,E_REG_SIZE
+    call esp_wr32
+    ld a,C_XMZ_LOAD
+    call esp_run
+    cp E_ERR_SIZE
+    jp nz,tk_load_obj
+    ld a,(tk_type)
+    cp TK_S3M
+    jp z,tk_load_s3m
+    ld c,C_XMZ_LOAD
 .cmd:
     ld a,c
     ld (tk_cmd),a
@@ -266,6 +284,49 @@ tk_load:
     scf
     ret
 
+;; S3M: the ESP says which part it wants (tk_pos, any order), the last one is
+;; followed by DATA_OFFSET = #FFFFFFFF. OUT: as tk_load
+tk_load_s3m:
+    ld hl,file_size             ; DATA_OFFSET: the file size, then 0
+.part:
+    ld d,E_REG_OFFSET
+    call esp_wr32
+    ld hl,tk_chunk
+    ld d,E_REG_SIZE             ; the ESP cuts it at the end of the file
+    call esp_wr32
+    ld a,C_S3M_LOAD
+    call esp_cmd
+    call esp_m2s
+    jr c,.fail
+    cp E_ST_M2S
+    jr nz,.fail
+    ld d,E_REG_OFFSET
+    ld hl,tk_pos
+    ld b,4
+    call esp_rd
+    call tk_left                ; the same cut here
+    ld a,E_ERR_STATE
+    jr z,.fail
+    ld (tk_n),hl
+    call tk_send
+    jr c,.fail
+    ld d,E_REG_OFFSET
+    ld hl,tk_tmp
+    ld b,4
+    call esp_rd
+    ld hl,(tk_tmp)
+    ld de,(tk_tmp+2)
+    ld a,h : and l : and d : and e
+    inc a
+    ld hl,tk_zero
+    jr nz,.part
+    ld hl,(file_size) : ld (tk_pos),hl      ; the last part need not be the
+    ld hl,(file_size+2) : ld (tk_pos+2),hl  ; end of the file: the bar full
+    call tk_loadbar
+    jp tk_load.done
+.fail:
+    jp tk_load.fail
+
 ;; OUT: HL = min(file_size - tk_pos, TK_CHUNK); Z when nothing is left
 tk_left:
     ld hl,(file_size) : ld bc,(tk_pos) : or a : sbc hl,bc : ex de,hl
@@ -323,8 +384,8 @@ tk_send:
     or a
     ret
 
-;; XMZ, S3M: the file as an object of the ESP (XMZ unpacked there), then
-;; TRACK_INIT makes the module of it
+;; XMZ, S3M on the firmware of 2026.12.08: the file as an object of the ESP
+;; (XMZ unpacked there), then TRACK_INIT makes the module of it
 tk_load_obj:
     ld d,E_REG_SIZE
     ld hl,file_size
@@ -1091,6 +1152,7 @@ s_tk_nomem: db "Too big for ESP32",0
 s_tk_amiga: db "Amiga MOD, ",0
 s_tk_amiga15: db "Amiga MOD, 15 samples",0
 tk_zero:    dd 0
+tk_chunk:   dd TK_CHUNK
 
 ;; Variables: copied in with the code, set up by tk_play / tk_head
 tk_type     db 0

@@ -1,5 +1,6 @@
 """ESPPLAY.WMF: modules (XM, XMZ, S3M, MOD) on the tracker of the ESP model
-(espsim.py): the parts of the stream loaders, the object path of XMZ, the
+(espsim.py): the parts of the stream loaders, S3M and XMZ on the firmware
+of 2026.12.15 (streams) and of 2026.12.08 (objects), the
 header in the window, the position and the time, the end of the song, pause,
 an error, the overlay (the MP3 code back after a module)."""
 import random
@@ -91,12 +92,32 @@ t("long measure: still loaded and played", code == 2 and len(s.modules) == 1 and
   (code, s.t_cmds))
 
 # -- S3M: Scream Tracker 3.20, 8 channels
-x = s3m()
+x = s3m(30001)
 s = sim(x, b"second.s3m", track_total=44100 * 2)
+code = s.run(snap_at=(60,))
+snap = s.snapshots[60]
+offs = [p[1] for p in s.tparts]
+t("S3M: S3M_STREAM_LOAD, the parts the ESP asks for, back too", s.modules == [x] and
+  {p[0] for p in s.tparts} == {0xAD} and offs != sorted(offs), s.tparts)
+t("S3M: a part cut at the end of the file, padded to 4",
+  any(p[2] < 2048 and p[1] + p[2] >= len(x) for p in s.tparts), s.tparts)
+t("S3M: no object", 0xE0 not in s.t_cmds and 0xA0 not in s.t_cmds, [hex(c) for c in s.t_cmds[:6]])
+t("S3M: Load 100%", "100%" in row(snap, "Load"), row(snap, "Load"))
+t("S3M: played to its end", code == 2 and 0xA1 in s.t_cmds, code)
+s = sim(s3m(90), b"cut.s3m", track_fail=(0, 0x91))
+code = s.run()
+t("S3M: refused -> BREAK, the next file", code == 2 and 0xEF in s.t_cmds, (code, s.t_cmds))
+
+x = s3m()
+s = sim(x, b"second.s3m", track_total=44100 * 2, track_new=False)
 code = s.run(snap_at=(40,))
 snap = s.snapshots[40]
-t("S3M: an object (MAKE, WRITE.., INIT), no S3M_STREAM_LOAD", s.modules == [x] and s.init_types == [12]
+t("S3M, firmware 12.08: an object (MAKE, WRITE.., INIT), no S3M_STREAM_LOAD", s.modules == [x] and s.init_types == [12]
   and 0xAD not in s.t_cmds and len(x) > 2048, (s.init_types, [hex(c) for c in s.t_cmds[:6]]))
+s = sim(x, b"second.s3m", track_total=44100, track_new=None)
+code = s.run()
+t("S3M: 0xAE not answered: an object, no 0xAD", code == 2 and s.modules == [x] and 0xAD not in s.t_cmds,
+  (code, [hex(c) for c in s.t_cmds[:8]]))
 t("S3M: title", "Second Reality" in row(snap, "Title:"), row(snap, "Title:"))
 t("S3M: Scream Tracker 3.20", "Scream Tracker 3.20" in row(snap, "Tracker:"), row(snap, "Tracker:"))
 r = row(snap, "Channels:")
@@ -122,16 +143,28 @@ for sig, chn, ins, trk in ((b"M.K.", 4, 31, "Amiga MOD, M.K."), (b"8CHN", 8, 31,
     t("MOD %s: the tracker line" % sig, trk in row(snap, "Tracker:"), row(snap, "Tracker:"))
 t("MOD: Pos of 5", "/5 " in row(snap, "module"), row(snap, "module"))
 
-# -- XMZ: an object, UNZIP, TRACK_INIT
+# -- XMZ: the stream loader of 2026.12.15; unpacked and measured for seconds after the last part
 x = xm(12000)
 z = struct.pack("<I", len(x)) + zlib.compress(x)
-s = sim(z, b"star.xmz", track_total=44100, measure_polls=150000)
+s = sim(z, b"star.xmz", track_total=44100, measure_polls=900000)
+code = s.run()
+t("XMZ: XMZ_STREAM_LOAD, parts in order", [p[:2] for p in s.tparts] ==
+  [(0xAE, o) for o in range(0, len(z), 2048)], s.tparts)
+t("XMZ: the module is the unpacked XM, no object", s.modules == [x] and 0xE0 not in s.t_cmds,
+  [hex(v) for v in s.t_cmds[:6]])
+t("XMZ: played, next file at the end", code == 2 and 0xA1 in s.t_cmds, code)
+s = sim(z, b"big.xmz", track_fail=(0, 0x99))
+code = s.run(snap_at=(20,))
+t("XMZ: too big said so", "Too big for ESP32" in s.snapshots[20] and code == 2, code)
+
+# -- XMZ on the firmware of 2026.12.08: an object, UNZIP, TRACK_INIT
+s = sim(z, b"star.xmz", track_total=44100, measure_polls=150000, track_new=False)
 code = s.run(snap_at=(30,))
 c = [hex(v) for v in s.t_cmds]
-t("XMZ: MAKE, WRITE.., UNZIP, INIT, PARAMS, PLAY", [v for v in s.t_cmds if v not in (0xA8,)][:3] ==
-  [0xA2, 0xE4, 0xE0] and s.t_cmds.index(0xF2) < s.t_cmds.index(0xA0) < s.t_cmds.index(0xA1), c)
-t("XMZ: the module is the unpacked XM", s.modules == [x], [len(m) for m in s.modules])
-t("XMZ: next file at the end", code == 2, code)
+t("XMZ, firmware 12.08: MAKE, WRITE.., UNZIP, INIT, PARAMS, PLAY", [v for v in s.t_cmds if v not in (0xA8,)][:3] ==
+  [0xA2, 0xE4, 0xAE] and s.t_cmds.index(0xE0) < s.t_cmds.index(0xF2) < s.t_cmds.index(0xA0) < s.t_cmds.index(0xA1), c)
+t("XMZ, firmware 12.08: the module is the unpacked XM", s.modules == [x], [len(m) for m in s.modules])
+t("XMZ, firmware 12.08: next file at the end", code == 2, code)
 t("XMZ: no header shown", "XM, packed (zlib)" in row(s.snapshots[30], "Tracker:") and
   "Channels: -" in row(s.snapshots[30], "Channels:"), row(s.snapshots[30], "Channels:"))
 

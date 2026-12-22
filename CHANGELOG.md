@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0i (not released)
+## 1.5.0i (2026-12-22)
 
 - **XMZ and S3M by the stream loaders of the ESP** (as XMPLAY.WMF of 2026-12-09), firmware 2026.12.15 or
   newer: the module is built while the file comes, no copy of the whole (unpacked) module in the memory
@@ -9,7 +9,8 @@
   both go as an object, as in 1.4.0i.
 - The end of the load (unpacking, the length of the song) may take about 20 s before it is an error
   (was 10).
-- Tests: `espsim.py` models both firmwares (`track_new`).
+- Tests: `espsim.py` models both firmwares (`track_new`). The new loaders were tested on that model
+  only, not on the board yet.
 
 ## 1.4.0i (2026-12-10)
 

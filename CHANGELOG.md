@@ -9,8 +9,8 @@
   both go as an object, as in 1.4.0i.
 - The end of the load (unpacking, the length of the song) may take about 20 s before it is an error
   (was 10).
-- Tests: `espsim.py` models both firmwares (`track_new`). The new loaders were tested on that model
-  only, not on the board yet.
+- Tests: `espsim.py` models both firmwares (`track_new`). On the board (Mini G,
+  firmware 2026.12.15) XM is checked; the XMZ and S3M loaders are tested on the model only.
 
 ## 1.4.0i (2026-12-10)
 

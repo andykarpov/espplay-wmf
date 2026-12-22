@@ -57,7 +57,9 @@ the OPL of ZiFi32.
   The protocol is described in `pentevo/esp32/doc/esp32-audio.md` there.
 - Modules need the stream loaders of the tracker (`XM_STREAM_LOAD` 0xAB, `MOD_STREAM_LOAD` 0xAC)
   of the Korochinskiy firmware 2026.12.08 or newer (karabas-go `firmware/esp32-s3` of 2026-12-08).
-  S3M and XMZ go as an object (the whole file in the memory of the ESP), XMZ unpacked by its `UNZIP`.
+  With the firmware 2026.12.15 or newer S3M and XMZ go by its stream loaders too, without a copy of the
+  whole module in the memory of the ESP, so bigger ones fit; with an older one they go as an object (the
+  whole file in the memory of the ESP), XMZ unpacked by its `UNZIP`.
 - Wild Commander Improved 1.11i with `FILEX.WMF` (it is in its `[PLUGINS]` by default).
 
 ## Install
